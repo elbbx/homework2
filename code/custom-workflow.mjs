@@ -59,7 +59,9 @@ export async function customWorkflow({
     const start = Date.now();
     try {
       const upstream = Object.fromEntries(
-        [...ancestors(n.id)].filter((id) => Object.hasOwn(snapshot, id)).map((id) => [id, snapshot[id]])
+        (n.context === 'direct' ? n.dependsOn : [...ancestors(n.id)])
+          .filter((id) => Object.hasOwn(snapshot, id))
+          .map((id) => [id, snapshot[id]])
       );
       const extra =
         n.type === 'review'

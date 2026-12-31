@@ -1,11 +1,22 @@
 // Both executors use the same event log and serialized checkpoint queue.
 export function trackRun(state, emit, checkpoint) {
   let queue = Promise.resolve();
+  let sentInitial = false;
   const event = (detail, includeState = true) => {
     const { output, state: ignored, ...rest } = detail;
     const log = { ...rest, time: new Date().toISOString() };
     state.events.push(log);
-    emit({ ...detail, time: log.time, ...(includeState ? { state: structuredClone(state) } : {}) });
+    const message = { ...detail, time: log.time };
+    if (includeState) {
+      if (!emit.compact || !sentInitial || state.status !== 'running') {
+        message.state = structuredClone(state);
+        sentInitial = true;
+      } else {
+        const { nodeStates, round, phase, timings } = state;
+        message.progress = structuredClone({ nodeStates, round, phase, timings });
+      }
+    }
+    emit(message);
   };
   const modelEvent = (detail) => event(detail, false);
   const persist = () => {

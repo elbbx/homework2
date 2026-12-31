@@ -41,7 +41,7 @@ function activeConfig(){return executionConfig(state,readConfig());}
 function nodeIds(config){return config.kind==='custom'?config.nodes.map(n=>n.id):['requirements','design',...(config.parallelPlanning?['testplan']:[]),'code',...(config.reviewEnabled?['review']:[])];}
 function syncMode(){if(!$('demo').checked){$('force-revision').checked=false;customDraft.forceRevisionDemo=false;}$('force-revision').disabled=running||!$('demo').checked||!$('review-enabled').checked;$('max-rounds').disabled=running||!$('review-enabled').checked;if($('workflow-kind').value==='custom'){$('calls-hint').textContent=$('demo').checked?'自定义离线演示不调用模型。':`自定义流程包含${customDraft.nodes.length}个节点；返工、重试和续写会增加模型调用。`;return;}const c=readConfig();const first=3+(c.parallelPlanning?1:0)+(c.reviewEnabled?1:0),maximum=first+(c.reviewEnabled?(c.maxRounds-1)*2:0);$('calls-hint').textContent=$('demo').checked?'当前离线模式不会调用模型。':`真实模式预计 ${first}${maximum>first?' 至 '+maximum:''} 次模型调用，重试和续写可能增加用量。`;}
 function updateProvider(){const c=providerSettings[$('provider').value];if(!c)return;$('model').value=c.model;$('key').value='';$('key').placeholder=`填入${c.name} API Key，或使用服务端配置`;$('connection').textContent=c.hasKey?`${c.name}：服务端已配置对应Key，可直接运行。`:`${c.name}：请填写该服务商的API Key。`;}
-function lock(value){running=value;for(const id of ['run','task','provider','model','key','demo','template','history',...configIds])$(id).disabled=value;for(const el of $('custom-nodes').querySelectorAll('input,select,textarea,button'))el.disabled=value;$('run').disabled=value||!backendCompatible;$('stop').disabled=!value;$('resume').disabled=value||!backendCompatible||!['failed','cancelled','interrupted'].includes(state.status);if(!backendCompatible)$('connection').textContent='后端未连接或版本过旧，请关闭旧服务并重新运行启动.cmd。';syncMode();}
+function lock(value){running=value;for(const id of ['run','task','provider','model','key','demo','template','history',...configIds])$(id).disabled=value;for(const el of $('custom-nodes').querySelectorAll('input,select,textarea,button'))el.disabled=value;$('run').disabled=value||!backendCompatible;$('stop').disabled=!value;$('resume').disabled=value||!backendCompatible||state.retryable===false||!['failed','cancelled','interrupted'].includes(state.status);if(!backendCompatible)$('connection').textContent='后端未连接或版本过旧，请关闭旧服务并重新运行启动.cmd。';syncMode();}
 function make(tag,text,className){const element=document.createElement(tag);if(text!==undefined)element.textContent=text;if(className)element.className=className;return element;}
 function customChanged(){try{validateCustomConfig(customDraft);configMessage('自定义编排有效，下一次运行将按节点依赖执行。');}catch(e){configMessage(e.message);}syncMode();renderGraph();}
 function renderCustomEditor(){
@@ -82,15 +82,27 @@ function show(){
  const total=Object.values(usage).reduce((sum,item)=>sum+(item.total_tokens||0),0);
  const seconds=Object.values(state.timings||{}).reduce((sum,value)=>sum+(typeof value==='number'?value:0),0)/1000;
  const config=activeConfig(),ids=nodeIds(config),completed=ids.filter(id=>state.outputs?.[id]).length;
- const round=typeof state.iterations==='number'?state.iterations:(state.iterations?.length||state.round||1);
+ const round=state.round||(typeof state.iterations==='number'?state.iterations:state.iterations?.length)||1;
  $('metrics').textContent=`${completed}/${ids.length} 节点已有产物 · ${seconds.toFixed(1)} 秒（节点累计，含并行） · ${total} Tokens${state.config?.reviewEnabled?' · 编码轮数 '+round:''}${state.demo?' · 离线示例':''}`;
  $('export').disabled=$('report').disabled=!Object.keys(state.outputs||{}).length;$('copy').disabled=$('download').disabled=!selectedOutput();renderGraph();
 }
 function log(text){const line=make('div',new Date().toLocaleTimeString()+'  '+text);$('log').append(line);$('log').scrollTop=$('log').scrollHeight;}
 function configMessage(text){$('config-message').textContent=text;}
 function download(content,name,type){const anchor=document.createElement('a');anchor.href=URL.createObjectURL(new Blob([content],{type}));anchor.download=name;anchor.click();setTimeout(()=>URL.revokeObjectURL(anchor.href),1000);}
-async function history(){const response=await fetch('/api/history');if(!response.ok)throw Error('读取历史失败');histories=await response.json();$('history').replaceChildren(new Option('选择最近运行记录…',''));for(const h of histories)$('history').add(new Option(`${h.demo?'[离线]':'['+(h.provider==='deepseek'?'DeepSeek':'千问')+']'} ${new Date(h.createdAt).toLocaleString()} · ${h.status} · ${h.task.slice(0,20)}`,h.id));}
-function appendEvent(event){if(event.state){state=event.state;return;}state.events||=[];state.events.push({...event,time:event.time||new Date().toISOString()});}
+async function history(){const response=await fetch('/api/history?summary=1');if(!response.ok)throw Error('读取历史失败');histories=await response.json();$('history').replaceChildren(new Option('选择最近运行记录…',''));for(const h of histories)$('history').add(new Option(`${h.demo?'[离线]':'['+(h.provider==='deepseek'?'DeepSeek':'千问')+']'} ${new Date(h.createdAt).toLocaleString()} · ${h.status} · ${h.task.slice(0,20)}`,h.id));}
+function appendEvent(event){
+ if(event.state){state=event.state;return;}
+ const {output,progress,...entry}=event;
+ if(progress){
+  Object.assign(state,progress);
+  for(const [id,node] of Object.entries(progress.nodeStates)){
+    liveStatuses[id]=node.status;
+    if(node.status==='waiting')delete state.outputs[id];
+  }
+ }
+ if(event.type==='done')state.outputs[event.agent]=output;
+ state.events||=[];state.events.push({...entry,time:event.time||new Date().toISOString()});
+}
 function receive(event){
  appendEvent(event);const label=names[event.agent]||event.agent||'工作流',round=event.round?'（第'+event.round+'轮）':'';
  if(event.state?.nodeStates){for(const [id,entry] of Object.entries(event.state.nodeStates)){const status=typeof entry==='string'?entry:entry?.status;if(status)liveStatuses[id]=status;}}
@@ -133,7 +145,8 @@ $('save-config').onclick=()=>{try{localStorage.setItem(storageKey,JSON.stringify
 $('export-config').onclick=()=>{try{download(JSON.stringify(readConfig(),null,2),'workflow-config.json','application/json');}catch(e){configMessage(e.message);}};
 $('import-config').onclick=()=>$('config-file').click();$('config-file').onchange=async()=>{const file=$('config-file').files?.[0];if(!file)return;try{if(file.size>300000)throw Error('编排文件过大');writeConfig(JSON.parse(await file.text()));configMessage('编排已导入，下一次运行使用当前画布。');}catch(e){configMessage('导入失败：'+e.message);}finally{$('config-file').value='';}};
 $('reset-config').onclick=()=>{writeConfig(serverDefaults);configMessage('已恢复增强流程。');};$('simple-config').onclick=()=>{writeConfig({parallelPlanning:false,reviewEnabled:false,maxRounds:1,forceRevisionDemo:false,agentPrompts:{}});configMessage('已切换为需求、设计、编码顺序执行。');};
-$('history').onchange=()=>{const h=histories.find(item=>item.id===$('history').value);if(!h)return;state=structuredClone(h);liveStatuses={};usageEvents={};$('task').value=h.task;$('demo').checked=!!h.demo;$('provider').value=h.provider||'qwen';updateProvider();$('model').value=h.model;writeConfig(h.config||{parallelPlanning:false,reviewEnabled:false,maxRounds:1,forceRevisionDemo:false,agentPrompts:{}});$('status').textContent='历史记录 · '+h.status;$('log').textContent='';for(const event of h.events||[])log((names[event.agent]||event.agent||'工作流')+' '+event.type+(event.error?'：'+event.error:''));lock(false);show();};
+$('history').onchange=async()=>{const id=$('history').value;if(!id||running)return;
+try{const response=await fetch('/api/history/'+encodeURIComponent(id));if(!response.ok)throw Error('找不到历史记录，请刷新');const h=await response.json();if(running||$('history').value!==id)return;state=structuredClone(h);liveStatuses={};usageEvents={};$('task').value=h.task;$('demo').checked=!!h.demo;$('provider').value=h.provider||'qwen';updateProvider();$('model').value=h.model;writeConfig(h.config||{parallelPlanning:false,reviewEnabled:false,maxRounds:1,forceRevisionDemo:false,agentPrompts:{}});$('status').textContent='历史记录 · '+h.status;$('log').textContent='';for(const event of h.events||[])log((names[event.agent]||event.agent||'工作流')+' '+event.type+(event.error?'：'+event.error:''));lock(false);show();}catch(e){log(e.message);}};
 $('run').onclick=()=>run();$('resume').onclick=()=>run(true);$('stop').onclick=async()=>{try{const response=await fetch('/api/cancel',{method:'POST'});if(!response.ok)throw Error('停止失败');log('已请求停止，等待运行中的节点退出');}catch(e){log(e.message);}};
 $('export').onclick=()=>download(JSON.stringify(state,null,2),'workflow-result.json','application/json');
 $('report').onclick=()=>{const config=state.config||readConfig(),ids=nodeIds(config);bindNodeNames(config);const lines=['# Mini SE 工作流实验报告','',`运行ID：${state.id}`,`模式：${state.demo?'离线固定示例':'真实模型调用'}`,`模型：${state.model}`,`状态：${state.status}`,'','## 用户需求',state.task,'','## 编排配置','```json',JSON.stringify(config,null,2),'```','',...ids.flatMap(id=>['## '+names[id],state.outputs?.[id]||'未完成','']),'## 运行统计',$('metrics').textContent,'','## 交接与事件',`消息 ${state.messages?.length||0} 条，事件 ${state.events?.length||0} 条。完整细节见JSON结果。`,'','## 验证说明','本报告记录Agent产物。生成的业务代码尚需独立执行验收。'];download(lines.join('\n'),'实验报告.md','text/markdown');};

@@ -1,0 +1,57 @@
+// Fork a completed run. Reuse only valid ancestors and unrelated branches.
+// Keep the original run immutable, including its usage and review history.
+export function forkFromNode(source, target) {
+  if (source.status !== 'completed') throw Error('只能从已完成的记录重新执行节点');
+  const { config } = source;
+  if (!config) throw Error('旧记录缺少编排，无法单独重跑');
+  const custom = config.kind === 'custom';
+  const graph = custom
+    ? config.nodes
+    : [
+        { id: 'requirements', dependsOn: [] },
+        { id: 'design', dependsOn: ['requirements'] },
+        ...(config.parallelPlanning ? [{ id: 'testplan', dependsOn: ['requirements'] }] : []),
+        { id: 'code', dependsOn: ['design', ...(config.parallelPlanning ? ['testplan'] : [])] },
+        ...(config.reviewEnabled ? [{ id: 'review', dependsOn: ['code'] }] : []),
+      ];
+  if (!graph.some((n) => n.id === target)) throw Error('请选择要重新执行的节点');
+  const affected = new Set([target]);
+  for (const id of affected) for (const n of graph) if (n.dependsOn.includes(id)) affected.add(n.id);
+  const copy = structuredClone(source);
+  Object.assign(copy, {
+    id: crypto.randomUUID(),
+    parentId: source.id,
+    rerunNode: target,
+    createdAt: new Date().toISOString(),
+    events: [],
+    usage: {},
+    timings: {},
+    feedback: {},
+  });
+  delete copy.batch;
+  delete copy.completedAt;
+  delete copy.phase;
+  for (const id of affected) {
+    delete copy.outputs[id];
+    delete copy.nodeStates[id];
+    if (copy.attempts) delete copy.attempts[id];
+  }
+  copy.messages = copy.messages.filter((m) => !affected.has(m.from));
+  if (custom) copy.iterations = copy.iterations.filter((i) => !affected.has(i.node));
+  else {
+    copy.round = 1;
+    copy.iterations = [];
+    if (!affected.has('code')) {
+      copy.nodeStates.code.round = 1;
+      copy.iterations.push({ round: 1, code: copy.outputs.code });
+    }
+  }
+  copy.events.push({
+    type: 'rerun',
+    agent: target,
+    parentId: source.id,
+    time: copy.createdAt,
+    affected: [...affected],
+  });
+  return copy;
+}

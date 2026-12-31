@@ -24,7 +24,7 @@ async function page(){
  const document={getElementById:id=>ids.get(id)||null,head:new Element('head'),createElement:t=>{const e=new Element(t);e.ownerDocument=document;return e;},createTextNode:t=>({textContent:t})};document.createElementNS=(ns,t)=>document.createElement(t);for(const e of ids.values())e.ownerDocument=document;
  const fetch=async(url,options)=>{
   if(url==='/api/config')return Response.json({customWorkflow:true,workflow:defaultWorkflowConfig,provider:'qwen',providers:{qwen:{name:'千问',model:'qwen-plus',hasKey:false},deepseek:{name:'DeepSeek',model:'deepseek-chat',hasKey:false}}});
-  if(url==='/api/history')return Response.json([]);
+  if(url==='/api/history?summary=1')return Response.json([]);
   if(url==='/api/run'){const data=JSON.parse(options.body);requests.push(data);const events=[];await workflow({task:data.task,config:data.workflow,call:async(a,input)=>demo(a,input),emit:e=>events.push(e)});return new Response(events.map(e=>JSON.stringify(e)).join('\n')+'\n');}
   throw Error('Unexpected request '+url);
  };
