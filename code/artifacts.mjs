@@ -1,0 +1,252 @@
+export function currentOutputs(s) {
+  const outputs = { ...s.outputs };
+  // Older saved runs may carry a decision or code from a different round.
+  if (s.config?.kind !== 'custom')
+    for (const id of ['code', 'review']) {
+      const n = s.nodeStates?.[id];
+      if (n?.round && (n.round !== s.round || n.status !== 'done')) delete outputs[id];
+    }
+  return outputs;
+}
+export function versions(s, id) {
+  if (!Array.isArray(s.iterations)) return [];
+  const custom = s.config?.kind === 'custom';
+  const result = [];
+  for (const item of s.iterations) {
+    const text = custom
+      ? item.node === id
+        ? item.output
+        : null
+      : id === 'code'
+        ? item.code
+        : id === 'review'
+          ? item.reviewOutput
+          : null;
+    if (text) result.push({ round: item.round, text });
+  }
+  return result;
+}
+// Bounded line diff. Avoid quadratic work for very long model output.
+export function changes(before, after) {
+  if (before === after) return '两版内容相同。';
+  const a = before.split(/\r?\n/),
+    b = after.split(/\r?\n/);
+  let start = 0,
+    end = 0;
+  while (start < Math.min(a.length, b.length) && a[start] === b[start]) start++;
+  while (end < Math.min(a.length, b.length) - start && a[a.length - 1 - end] === b[b.length - 1 - end])
+    end++;
+  const old = a.slice(start, a.length - end),
+    next = b.slice(start, b.length - end);
+  const lines = [];
+  if (old.length * next.length > 500000 || Math.max(old.length, next.length) > 5000) {
+    return [...old.map((x) => '- ' + x), ...next.map((x) => '+ ' + x)].join('\n');
+  }
+  const lengths = Array.from({ length: old.length + 1 }, () => new Uint16Array(next.length + 1));
+  for (let i = old.length - 1; i >= 0; i--)
+    for (let j = next.length - 1; j >= 0; j--)
+      lengths[i][j] =
+        old[i] === next[j] ? 1 + lengths[i + 1][j + 1] : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+  let i = 0,
+    j = 0;
+  while (i < old.length || j < next.length) {
+    if (i < old.length && j < next.length && old[i] === next[j]) {
+      lines.push('  ' + old[i]);
+      i++;
+      j++;
+    } else if (j === next.length || (i < old.length && lengths[i + 1][j] >= lengths[i][j + 1]))
+      lines.push('- ' + old[i++]);
+    else lines.push('+ ' + next[j++]);
+  }
+  return ['@@ 从第 ' + (start + 1) + ' 行开始 @@', ...lines].join('\n');
+}
+
+const extensions = {
+  python: 'py',
+  py: 'py',
+  javascript: 'js',
+  js: 'js',
+  typescript: 'ts',
+  ts: 'ts',
+  html: 'html',
+  css: 'css',
+  json: 'json',
+  bash: 'sh',
+  sh: 'sh',
+  sql: 'sql',
+  java: 'java',
+  cpp: 'cpp',
+  c: 'c',
+  go: 'go',
+  rust: 'rs',
+};
+export function codeFiles(s, tab) {
+  const outputs = currentOutputs(s);
+  const reviews = new Set(
+    s.config?.kind === 'custom'
+      ? s.config.nodes.filter((n) => n.type === 'review').map((n) => n.id)
+      : ['review']
+  );
+  const ids = [...new Set([tab, 'code', ...Object.keys(outputs).reverse()])];
+  for (const id of ids) {
+    if (!outputs[id] || reviews.has(id)) continue;
+    const names = new Set(),
+      files = [];
+    for (const match of outputs[id].matchAll(/^```([\w+-]+)([^\n]*)\n([\s\S]*?)^```[ \t]*\r?$/gm)) {
+      const lang = match[1].toLowerCase();
+      if (!Object.hasOwn(extensions, lang)) continue;
+      const ext = extensions[lang],
+        prior = outputs[id]
+          .slice(Math.max(0, match.index - 150), match.index)
+          .trimEnd()
+          .split('\n')
+          .at(-1);
+      const candidate = (match[2].trim() || prior).match(
+        /([\p{L}\d_-][\p{L}\d_.-]{0,70}\.\w+)\s*[`*：:]*$/u
+      )?.[1];
+      let name = candidate?.toLowerCase().endsWith('.' + ext) ? candidate : null;
+      if (
+        !name ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name) ||
+        names.has(name.toLowerCase())
+      ) {
+        let n = files.length + 1;
+        do {
+          name = 'generated-' + n++ + '.' + ext;
+        } while (names.has(name.toLowerCase()));
+      }
+      names.add(name.toLowerCase());
+      files.push({ name, content: match[3] });
+    }
+    if (files.length) return files;
+  }
+  return [];
+}
+
+export function report(s, ids, names, metrics) {
+  const out = currentOutputs(s),
+    cfg = s.config;
+  const lines = [
+    '# Mini SE 工作流实验报告',
+    '',
+    '运行 ID　' + s.id,
+    '模式　' + (s.demo ? '离线演示' : '真实模型调用'),
+    '状态　' + s.status,
+    '默认模型　' + s.provider + ' / ' + s.model,
+  ];
+  if (s.parentId) lines.push('来源运行　' + s.parentId + '，从 ' + s.rerunNode + ' 重新执行');
+  if (s.error) lines.push('中断原因　' + s.error);
+  lines.push('', '## 用户需求', s.task, '', '## 当前产物');
+  for (const id of ids) {
+    const node = s.nodeStates?.[id],
+      model = s.executionModels?.[id];
+    const round = cfg?.kind === 'custom' ? node?.round : ['review', 'code'].includes(id) ? s.round : null;
+    lines.push(
+      '',
+      '### ' + names[id] + (round ? ' · 第 ' + round + ' 轮' : ''),
+      model ? model.provider + ' / ' + model.model : '',
+      out[id] || '本轮未完成'
+    );
+  }
+  lines.push(
+    '',
+    '## 运行统计',
+    metrics,
+    '',
+    '## 交接与事件',
+    '消息 ' + (s.messages?.length || 0) + ' 条，事件 ' + (s.events?.length || 0) + ' 条。'
+  );
+  for (const e of s.events || [])
+    if (['loop', 'branch', 'retry', 'continuation', 'node-failed'].includes(e.type))
+      lines.push(
+        '- ' +
+          [
+            e.time,
+            e.agent,
+            e.type,
+            e.round ? '第 ' + e.round + ' 轮' : '',
+            e.approved === true ? '通过' : e.approved === false ? '拒绝' : '',
+            e.issues?.join('、'),
+            e.error,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+      );
+  lines.push(
+    '',
+    '## 编排配置',
+    '```json',
+    JSON.stringify(cfg, null, 2),
+    '```',
+    '',
+    '## 验证说明',
+    '生成的业务代码需独立执行验收。'
+  );
+  return lines.join('\n');
+}
+// ZIP store method, UTF-8 file names. No compression library or remote upload.
+export function zipFiles(files) {
+  const chunks = [],
+    directory = [];
+  let offset = 0;
+  const encoder = new TextEncoder();
+  function record(size, signature) {
+    const view = new DataView(new ArrayBuffer(size));
+    view.setUint32(0, signature, true);
+    return view;
+  }
+  for (const file of files) {
+    const name = encoder.encode(file.name),
+      data = encoder.encode(file.content);
+    if (!name.length || name.length > 65535 || /[\\/\0]/.test(file.name) || /^\.+$/.test(file.name))
+      throw Error('压缩包文件名无效');
+    let crc = 0xffffffff;
+    for (const byte of data) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    const header = record(30, 0x04034b50);
+    header.setUint16(4, 20, true);
+    header.setUint16(6, 0x800, true);
+    header.setUint16(12, 33, true);
+    header.setUint32(14, ~crc, true);
+    header.setUint32(18, data.length, true);
+    header.setUint32(22, data.length, true);
+    header.setUint16(26, name.length, true);
+    const entry = record(46, 0x02014b50);
+    entry.setUint16(4, 20, true);
+    new Uint8Array(entry.buffer).set(new Uint8Array(header.buffer, 4), 6);
+    entry.setUint32(42, offset, true);
+    chunks.push(header.buffer, name, data);
+    directory.push(entry.buffer, name);
+    offset += header.byteLength + name.length + data.length;
+  }
+  const end = record(22, 0x06054b50);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(
+    12,
+    directory.reduce((sum, x) => sum + x.byteLength, 0),
+    true
+  );
+  end.setUint32(16, offset, true);
+  return new Blob([...chunks, ...directory, end.buffer], { type: 'application/zip' });
+}
+
+export function executionTimeline(events = []) {
+  const open = new Map(),
+    items = [];
+  for (const e of events) {
+    const t = Date.parse(e.time);
+    if (!Number.isFinite(t) || !e.agent) continue;
+    if (e.type === 'start') {
+      open.set(e.agent, { id: e.agent, round: e.round, start: t });
+      continue;
+    }
+    if (!open.has(e.agent) || !['done', 'node-failed'].includes(e.type)) continue;
+    const row = open.get(e.agent);
+    open.delete(e.agent);
+    items.push({ ...row, end: Math.max(t, row.start), failed: e.type === 'node-failed' });
+  }
+  return items.sort((a, b) => a.start - b.start);
+}

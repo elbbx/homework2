@@ -8,6 +8,23 @@ import { workflow, callModel, demo } from './workflow.mjs';
 import { providers, providerConfig, resolveConfig } from './providers.mjs';
 import { defaultWorkflowConfig, validateWorkflowConfig } from './workflow-config.mjs';
 
+const assets = new Map();
+function asset(path, file, type = 'text/javascript') {
+  assets.set(path, { url: new URL(file, import.meta.url), type });
+}
+for (const path of ['/', '/index.html']) asset(path, '../index.html', 'text/html');
+asset('/app.js', './app.js');
+asset('/code/workbench.css', './workbench.css', 'text/css');
+for (const file of [
+  'app.js',
+  'view-state.mjs',
+  'artifacts.mjs',
+  'node-editor.mjs',
+  'custom-config.mjs',
+  'graph-canvas.mjs',
+])
+  asset('/code/' + file, './' + file);
+
 function json(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -45,29 +62,11 @@ export async function createWorkflowServer({
       return;
     }
     try {
-      if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(await readFile(new URL('../index.html', import.meta.url)));
-        return;
-      }
-      if (req.method === 'GET' && (req.url === '/app.js' || req.url === '/code/app.js')) {
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
-        res.end(await readFile(new URL('./app.js', import.meta.url)));
-        return;
-      }
-      if (req.method === 'GET' && req.url === '/code/view-state.mjs') {
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
-        res.end(await readFile(new URL('./view-state.mjs', import.meta.url)));
-        return;
-      }
-      if (req.method === 'GET' && req.url === '/code/custom-config.mjs') {
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
-        res.end(await readFile(new URL('./custom-config.mjs', import.meta.url)));
-        return;
-      }
-      if (req.method === 'GET' && req.url === '/code/graph-canvas.mjs') {
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
-        res.end(await readFile(new URL('./graph-canvas.mjs', import.meta.url)));
+      if (req.method === 'GET' && assets.has(req.url)) {
+        const { url, type } = assets.get(req.url);
+        const content = await readFile(url);
+        res.writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(content);
         return;
       }
       if (req.method === 'GET' && req.url === '/api/config') {
