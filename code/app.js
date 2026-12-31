@@ -80,10 +80,10 @@ let state = { outputs: {}, messages: [], events: [] },
   usageEvents = {},
   serverDefaults = structuredClone(defaultConfig),
   backendCompatible = false;
-let providerSettings = {
-  qwen: { name: '千问', model: 'qwen-plus', hasKey: false },
-  deepseek: { name: 'DeepSeek', model: 'deepseek-chat', hasKey: false },
-};
+let providerSettings = {},
+  modelQuery = 0;
+const extraKeys = new Map();
+const providerLabel = (id) => providerSettings[id]?.name || id || '千问';
 let customDraft = customTemplate();
 function bindNodeNames(config) {
   for (const k of Object.keys(names)) delete names[k];
@@ -294,6 +294,9 @@ function nodeIds(config) {
 }
 function syncMode() {
   $('connection').hidden = backendCompatible && $('demo').checked;
+  $('list-models').disabled = running || $('demo').checked || !backendCompatible;
+  $('available-models').disabled = running;
+  syncExtraKeys();
   $('force-revision').disabled = running || !$('demo').checked || !$('review-enabled').checked;
   $('max-rounds').disabled = running || !$('review-enabled').checked;
   syncActions();
@@ -322,16 +325,97 @@ function syncMode() {
     ' 次模型调用，重试和续写可能增加用量。';
 }
 
+function populateProviders() {
+  const groups = new Map();
+  for (const [id, c] of Object.entries(providerSettings)) {
+    if (!groups.has(c.group)) {
+      const group = make('optgroup');
+      group.label = c.group;
+      groups.set(c.group, group);
+    }
+    groups.get(c.group).append(new Option(c.name, id));
+  }
+  $('provider').replaceChildren(...groups.values());
+}
+function connectionHint(c) {
+  if (c.setup) return c.setup;
+  const status = c.hasKey ? '已配置密钥' : c.requiresKey ? '需填写密钥' : '密钥可选';
+  return [c.host, status + '（' + c.keyEnv + '）', c.hint].filter(Boolean).join(' · ');
+}
+function syncExtraKeys() {
+  const used = new Set(
+    isCustom() && !$('demo').checked
+      ? customDraft.nodes
+          .map((n) => n.provider)
+          .filter((id) => id && id !== $('provider').value && providerSettings[id])
+      : []
+  );
+  const box = $('provider-keys');
+  box.hidden = !used.size;
+  if (used.size !== extraKeys.size || [...used].some((id) => !extraKeys.has(id))) {
+    const rows = [];
+    for (const id of extraKeys.keys()) if (!used.has(id)) extraKeys.delete(id);
+    for (const id of used) {
+      const c = providerSettings[id],
+        label = make('label', c.name + ' API Key');
+      const input = extraKeys.get(id) || make('input');
+      input.type = 'password';
+      input.autocomplete = 'off';
+      input.placeholder = c.hasKey ? '已配置，留空即可' : c.keyEnv;
+      label.append(input);
+      rows.push(label, make('div', connectionHint(c), 'small'));
+      extraKeys.set(id, input);
+    }
+    box.replaceChildren(...rows);
+  }
+  for (const input of extraKeys.values()) input.disabled = running;
+}
 function updateProvider() {
   const c = providerSettings[$('provider').value];
   if (!c) return;
+  modelQuery++;
+  extraKeys.clear();
+  $('provider-keys').replaceChildren();
   $('model').value = c.model;
+  $('model-options').replaceChildren(...(c.models || []).map((id) => new Option(id, id)));
+  $('models-note').textContent = '';
+  $('available-models').hidden = true;
+  $('available-models').replaceChildren();
+  $('list-models').hidden = !c.canList || !!c.setup;
   $('key').value = '';
-  $('key').placeholder = `填入${c.name} API Key，或使用服务端配置`;
-  $('connection').textContent = c.hasKey
-    ? `${c.name}：服务端已配置对应Key，可直接运行。`
-    : `${c.name}：请填写该服务商的API Key。`;
+  $('key').placeholder = c.hasKey ? '已配置，留空即可' : c.requiresKey ? c.keyEnv : '本地服务可留空';
+  $('connection').textContent = connectionHint(c);
 }
+$('list-models').onclick = async () => {
+  const query = ++modelQuery;
+  $('models-note').textContent = '正在获取模型列表…';
+  $('available-models').hidden = true;
+  try {
+    const response = await fetch('/api/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: $('provider').value, key: $('key').value }),
+    });
+    const { models, error } = await response.json();
+    if (query !== modelQuery) return;
+    if (!response.ok) throw Error(error);
+    if (!models.length) throw Error('未找到模型，请手动填写模型 ID。');
+    $('available-models').replaceChildren(
+      new Option('选择模型（共 ' + models.length + ' 个）', ''),
+      ...models.map((id) => new Option(id, id))
+    );
+    $('available-models').hidden = false;
+    $('models-note').textContent = '请选择支持文本对话的模型。';
+  } catch (e) {
+    if (query === modelQuery) $('models-note').textContent = e.message;
+  }
+};
+$('available-models').onchange = () => {
+  if (!$('available-models').value) return;
+  $('model').value = $('available-models').value;
+  $('model').oninput();
+  $('available-models').value = '';
+};
 function lock(value) {
   running = value;
   for (const id of [
@@ -382,6 +466,7 @@ function renderCustomEditor() {
   drawNodeEditor({
     $,
     make,
+    providerSettings,
     customDraft,
     selectedNode,
     customChanged,
@@ -642,7 +727,7 @@ async function history() {
   for (const h of histories)
     $('history').add(
       new Option(
-        `${h.demo ? '[离线]' : '[' + (h.provider === 'deepseek' ? 'DeepSeek' : '千问') + ']'} ${new Date(h.createdAt).toLocaleString()} · ${h.status} · ${h.task.slice(0, 20)}`,
+        `${h.demo ? '[离线]' : '[' + providerLabel(h.provider) + ']'} ${new Date(h.createdAt).toLocaleString()} · ${h.status} · ${h.task.slice(0, 20)}`,
         h.id
       )
     );
@@ -725,7 +810,11 @@ function receive(event) {
       '全部完成' +
       (state.demo
         ? ' · 离线示例'
-        : ' · ' + ($('provider').value === 'deepseek' ? 'DeepSeek' : '千问') + '生成');
+        : ' · ' +
+          ([
+            ...new Set(Object.values(state.executionModels || {}).map((m) => providerLabel(m.provider))),
+          ].join(' / ') || providerLabel($('provider').value)) +
+          '生成');
     log('工作流完成，检查点和历史已保存');
   }
   show();
@@ -790,6 +879,9 @@ async function run(resume = false, rerunNode) {
       body: JSON.stringify({
         task: $('task').value,
         key: $('demo').checked ? '' : $('key').value,
+        providerKeys: Object.fromEntries(
+          [...extraKeys].filter(([, input]) => input.value.trim()).map(([id, input]) => [id, input.value])
+        ),
         provider: $('provider').value,
         model: $('model').value,
         demo: $('demo').checked,
@@ -840,6 +932,8 @@ async function run(resume = false, rerunNode) {
 $('provider').onchange = () => {
   updateProvider();
   editDraft();
+  if (isCustom()) renderCustomEditor();
+  syncMode();
   show();
 };
 $('demo').onchange = () => {
@@ -1047,8 +1141,9 @@ $('download').onclick = () => {
       if (!response.ok) throw Error('无法读取服务配置');
       const config = await response.json();
       backendCompatible =
-        !needsBackendRestart(config) && config.customWorkflow === true && config.apiVersion >= 2;
+        !needsBackendRestart(config) && config.customWorkflow === true && config.apiVersion >= 3;
       providerSettings = config.providers || providerSettings;
+      populateProviders();
       $('provider').value = config.provider || 'qwen';
       serverDefaults = cleanConfig(config.workflow || defaultConfig);
       updateProvider();

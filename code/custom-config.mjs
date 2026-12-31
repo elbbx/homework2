@@ -1,3 +1,4 @@
+import { isProvider } from './provider-catalog.mjs';
 export function validateCustomConfig(value) {
   if (
     !value ||
@@ -38,11 +39,11 @@ export function validateCustomConfig(value) {
       dependsOn: [...new Set(n.dependsOn)],
     };
     if (n.provider !== undefined) {
-      if (!['qwen', 'deepseek'].includes(n.provider)) throw Error('节点模型服务商无效');
+      if (!isProvider(n.provider)) throw Error('节点模型服务商无效');
       node.provider = n.provider;
     }
     if (n.model !== undefined) {
-      if (typeof n.model !== 'string' || n.model.length > 100) throw Error('节点模型名称无效');
+      if (typeof n.model !== 'string' || n.model.length > 200) throw Error('节点模型名称无效');
       if (n.model.trim()) node.model = n.model.trim();
     }
     if (n.context !== undefined) {

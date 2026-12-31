@@ -9,6 +9,7 @@ import * as viewState from './view-state.mjs';
 import * as customTools from './custom-config.mjs';
 import * as canvasTools from './graph-canvas.mjs';
 import { workflow, demo } from './workflow.mjs';
+import { publicProviders } from './providers.mjs';
 import { defaultWorkflowConfig } from './workflow-config.mjs';
 class Element {
   constructor(tag) {
@@ -80,13 +81,10 @@ async function page() {
     if (url === '/api/config')
       return Response.json({
         customWorkflow: true,
-        apiVersion: 2,
+        apiVersion: 3,
         workflow: defaultWorkflowConfig,
         provider: 'qwen',
-        providers: {
-          qwen: { name: '千问', model: 'qwen-plus', hasKey: false },
-          deepseek: { name: 'DeepSeek', model: 'deepseek-chat', hasKey: false },
-        },
+        providers: publicProviders({}),
       });
     if (url === '/api/history?summary=1') return Response.json([]);
     if (url === '/api/run') {
@@ -145,6 +143,27 @@ async function page() {
   await new Promise(setImmediate);
   return { ids, storage, requests, api };
 }
+test('切换服务商清空临时密钥，额外节点按服务商独立提交密钥', async () => {
+  const { ids, storage, requests, api } = await page(),
+    get = (id) => ids.get(id);
+  get('key').value = 'previous-test';
+  get('provider').value = 'openai';
+  get('provider').onchange();
+  assert.equal(get('key').value, '');
+  assert.equal(get('model').value, publicProviders({}).openai.model);
+  get('key').value = 'private-global';
+  get('workflow-kind').value = 'custom';
+  get('workflow-kind').onchange();
+  const select = get('custom-nodes').querySelectorAll('select')[0];
+  select.value = 'anthropic';
+  select.onchange();
+  get('provider-keys').querySelectorAll('input')[0].value = 'private-claude';
+  get('task').value = '测试';
+  await api.run();
+  assert.equal(requests[0].key, 'private-global');
+  assert.deepEqual(requests[0].providerKeys, { anthropic: 'private-claude' });
+  assert.ok(![...storage.values()].join().includes('private-'));
+});
 test('自定义编辑器添加、编辑、删除和保存配置，不保存API Key', async () => {
   const p = await page();
   p.ids.get('workflow-kind').value = 'custom';

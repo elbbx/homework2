@@ -1,3 +1,5 @@
+import { modelRequest, readCompletion } from './model-api.mjs';
+import { providerName } from './provider-catalog.mjs';
 import { validateWorkflowConfig } from './workflow-config.mjs';
 import { trackRun, reviewLimit } from './run-state.mjs';
 import { customWorkflow } from './custom-workflow.mjs';
@@ -262,15 +264,15 @@ export async function workflow({
     return fail(error, signal);
   }
 }
-async function requestModel(agent, messages, { key, model, base, provider, emit, signal, maxTokens }) {
+async function requestModel(agent, messages, config) {
+  const { provider, emit, signal } = config;
+  const { url, headers, payload } = modelRequest(messages, config);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const payload = { model, messages, temperature: 0.3 };
-      if (maxTokens !== undefined) payload.max_tokens = maxTokens;
-      if (provider === 'qwen') payload.enable_thinking = false;
-      const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
+      const response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        headers,
+        redirect: 'error',
         body: JSON.stringify(payload),
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(120000)])
@@ -278,14 +280,22 @@ async function requestModel(agent, messages, { key, model, base, provider, emit,
       });
       if (!response.ok) {
         const error = new Error(
-          `${provider === 'deepseek' ? 'DeepSeek' : '千问'}接口 HTTP ${response.status}。请检查对应服务商的Key、额度及模型权限。`
+          `${providerName(provider)}接口 HTTP ${response.status}。请检查对应服务商的Key、额度及模型权限。`
         );
         error.retry = response.status === 429 || response.status >= 500;
         throw error;
       }
-      const data = await response.json();
-      if (data.usage) emit({ type: 'usage', agent: agent.id, usage: data.usage });
-      return data.choices?.[0];
+      let data;
+      try {
+        data = await response.json();
+      } catch (error) {
+        if (error instanceof SyntaxError)
+          throw Error(providerName(provider) + ' 没有返回有效 JSON，请检查基础地址。');
+        throw error;
+      }
+      const { choice, usage } = readCompletion(data, config);
+      if (usage) emit({ type: 'usage', agent: agent.id, usage });
+      return choice;
     } catch (error) {
       if (
         signal?.aborted ||
@@ -302,7 +312,7 @@ async function requestModel(agent, messages, { key, model, base, provider, emit,
 export async function callModel(
   agent,
   input,
-  { key, model, base, provider = 'qwen', emit = () => {}, signal, maxTokens }
+  { key, model, base, provider = 'qwen', emit = () => {}, signal, maxTokens, protocol }
 ) {
   if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1))
     throw Error('单次输出Token预算必须是正整数或不设置');
@@ -322,7 +332,9 @@ export async function callModel(
     {
       role: 'system',
       content:
-        agent.prompt + '\n\n请简洁交付，避免重复解释或重复代码。编码节点必须优先输出完整源码和必要测试。',
+        (agent.custom && agent.role ? '你的角色是' + agent.role + '。\n' : '') +
+        agent.prompt +
+        '\n\n请简洁交付，避免重复解释或重复代码。编码节点必须优先输出完整源码和必要测试。',
     },
     { role: 'user', content: input },
   ];
@@ -334,6 +346,7 @@ export async function callModel(
       model,
       base,
       provider,
+      protocol,
       emit,
       signal,
       maxTokens,

@@ -5,7 +5,9 @@ import { openHistory, summarizeRun } from './history.mjs';
 import { forkFromNode } from './rerun.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { workflow, callModel, demo } from './workflow.mjs';
-import { providers, providerConfig, resolveConfig } from './providers.mjs';
+import { listModels } from './model-api.mjs';
+import { canListModels, publicProviders, resolveConfig } from './providers.mjs';
+import { isProvider } from './provider-catalog.mjs';
 import { defaultWorkflowConfig, validateWorkflowConfig } from './workflow-config.mjs';
 
 const assets = new Map();
@@ -20,6 +22,7 @@ for (const file of [
   'view-state.mjs',
   'artifacts.mjs',
   'node-editor.mjs',
+  'provider-catalog.mjs',
   'custom-config.mjs',
   'graph-canvas.mjs',
 ])
@@ -71,16 +74,11 @@ export async function createWorkflowServer({
       }
       if (req.method === 'GET' && req.url === '/api/config') {
         json(res, 200, {
-          provider: env.LLM_PROVIDER || 'qwen',
+          provider: isProvider(env.LLM_PROVIDER?.trim()) ? env.LLM_PROVIDER.trim() : 'qwen',
           workflow: defaultWorkflowConfig,
           customWorkflow: true,
-          apiVersion: 2,
-          providers: Object.fromEntries(
-            Object.keys(providers).map((id) => {
-              const c = providerConfig(id, env);
-              return [id, { name: c.name, model: c.model, hasKey: !!c.key }];
-            })
-          ),
+          apiVersion: 3,
+          providers: publicProviders(env),
           busy,
         });
         return;
@@ -100,6 +98,18 @@ export async function createWorkflowServer({
           return;
         }
         json(res, 200, found);
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/models') {
+        try {
+          const { provider, key } = await body(req);
+          if (!canListModels(provider)) throw Error('该平台请手动填写模型 ID。');
+          const config = resolveConfig({ provider, key }, env, { needModel: false });
+          const models = await listModels(config);
+          json(res, 200, { models });
+        } catch (e) {
+          json(res, 400, { error: e instanceof SyntaxError ? '无效请求' : e.message });
+        }
         return;
       }
       if (req.method === 'POST' && req.url === '/api/cancel') {
@@ -142,6 +152,13 @@ export async function createWorkflowServer({
         );
         if (config.forceRevisionDemo && !data.demo) throw Error('强制修订仅用于离线演示，请关闭该选项');
         const custom = config.kind === 'custom';
+        const extraKeys = data.providerKeys ?? {};
+        if (
+          typeof extraKeys !== 'object' ||
+          Array.isArray(extraKeys) ||
+          Object.entries(extraKeys).some(([id, v]) => !isProvider(id) || typeof v !== 'string')
+        )
+          throw Error('多服务商密钥格式无效');
         const defaults = resolveConfig({ ...data, demo: custom || data.demo }, env);
         const { model, provider } = defaults;
         const byId = new Map();
@@ -153,7 +170,7 @@ export async function createWorkflowServer({
                 demo: data.demo,
                 provider: p,
                 model: node.model || (p === provider ? model : undefined),
-                key: p === provider ? data.key : undefined,
+                key: p === provider ? data.key : extraKeys[p],
               },
               env
             );

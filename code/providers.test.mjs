@@ -1,14 +1,105 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveConfig, providerConfig } from './providers.mjs';
+import { resolveConfig, providerConfig, publicProviders } from './providers.mjs';
+import { listModels, modelRequest, readCompletion } from './model-api.mjs';
 import { callModel, agents } from './workflow.mjs';
+
+test('服务商预设、鉴权和各类请求格式', () => {
+  const env = {
+    AZURE_OPENAI_BASE_URL: 'https://example.invalid/openai/v1',
+    CUSTOM_BASE_URL: 'http://localhost:8000/v1',
+    OPENAI_API_KEY: 'private-test',
+    MAX_OUTPUT_TOKENS: '300',
+  };
+  const options = publicProviders(env);
+  assert.equal(Object.keys(options).length, 25);
+  assert.ok(!JSON.stringify(options).includes('private-test'));
+  const messages = [
+    { role: 'system', content: 'instruction' },
+    { role: 'user', content: 'question' },
+  ];
+  for (const [provider, info] of Object.entries(options)) {
+    const config = resolveConfig(
+      { provider, model: info.model || 'test-model', key: info.requiresKey ? 'secret' : '' },
+      env
+    );
+    const { url, headers, payload } = modelRequest(messages, config);
+    assert.equal(payload.model, config.model);
+    assert.equal(JSON.stringify(payload).includes('secret'), false);
+    if (provider === 'anthropic') {
+      assert.equal(url, 'https://api.anthropic.com/v1/messages');
+      assert.equal(headers['x-api-key'], 'secret');
+      assert.equal(payload.system, 'instruction');
+      assert.deepEqual(payload.messages, messages.slice(1));
+    } else if (provider === 'azure') assert.equal(headers['api-key'], 'secret');
+    else assert.equal(headers.Authorization, info.requiresKey ? 'Bearer secret' : undefined);
+    if (info.protocol === 'responses') assert.deepEqual(payload.input, messages);
+    if (['chat', 'azure'].includes(info.protocol)) assert.equal(url, config.base + '/chat/completions');
+    if (provider === 'openai') assert.equal(payload.max_completion_tokens, 300);
+  }
+  assert.throws(() => resolveConfig({ provider: 'anthropic' }, env), /ANTHROPIC_API_KEY/);
+  assert.throws(
+    () =>
+      resolveConfig(
+        { provider: 'custom', model: 'test' },
+        { CUSTOM_BASE_URL: 'http://example.invalid/v1' }
+      ),
+    /HTTPS/
+  );
+  assert.throws(() => resolveConfig({ provider: 'azure' }, {}), /AZURE_OPENAI_BASE_URL/);
+});
+
+test('OpenAI Responses 和 Claude Messages 解析文本、用量和截断信号', () => {
+  const config = resolveConfig(
+    { provider: 'openai', key: 'dummy' },
+    { OPENAI_API_MODE: 'responses', OPENAI_MAX_OUTPUT_TOKENS: '400' }
+  );
+  const { url, payload } = modelRequest([], config);
+  assert.equal(url, 'https://api.openai.com/v1/responses');
+  assert.equal(payload.max_output_tokens, 400);
+  const result = readCompletion(
+    {
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+    },
+    config
+  );
+  assert.equal(result.choice.message.content, 'ok');
+  assert.equal(result.choice.finish_reason, 'stop');
+  const claude = readCompletion(
+    {
+      content: [
+        { type: 'thinking', thinking: 'hidden' },
+        { type: 'text', text: 'part' },
+      ],
+      stop_reason: 'max_tokens',
+      usage: { input_tokens: 4, output_tokens: 3 },
+    },
+    { provider: 'anthropic' }
+  );
+  assert.equal(claude.choice.message.content, 'part');
+  assert.equal(claude.choice.finish_reason, 'length');
+  assert.equal(claude.usage.total_tokens, 7);
+});
+
+test('本地服务可以免密查询可用模型，无需先指定模型', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'http://127.0.0.1:1234/v1/models');
+    assert.equal(options.headers.Authorization, undefined);
+    return Response.json({ data: [{ id: 'abc' }, { id: 'abc' }, { other: true }] });
+  });
+  assert.deepEqual(await listModels(resolveConfig({ provider: 'lmstudio' }, {}, { needModel: false })), [
+    'abc',
+  ]);
+});
 
 test('两家服务商各自选择模型、地址和密钥', () => {
   const env = { DASHSCOPE_API_KEY: 'qwen-test', DEEPSEEK_API_KEY: 'deepseek-test' };
   assert.equal(resolveConfig({ provider: 'qwen' }, env).key, 'qwen-test');
   const d = resolveConfig({ provider: 'deepseek' }, env);
   assert.equal(d.key, 'deepseek-test');
-  assert.equal(d.model, 'deepseek-chat');
+  assert.equal(d.model, 'deepseek-flash');
+  assert.equal(providerConfig('deepseek', { DEEPSEEK_MODEL: 'deepseek-chat' }).model, 'deepseek-chat');
   assert.equal(d.base, 'https://api.deepseek.com');
   assert.equal(
     resolveConfig({ provider: 'deepseek', key: ' override ', model: 'custom-model' }, env).key,

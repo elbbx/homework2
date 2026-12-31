@@ -47,6 +47,37 @@ async function events(response) {
   return (await response.text()).trim().split('\n').filter(Boolean).map(JSON.parse);
 }
 
+test('HTTP: 三个节点使用独立的临时密钥或服务端密钥，历史不含密钥', async (t) => {
+  const calls = [];
+  const { start } = await fixture(t, {
+    env: { GEMINI_API_KEY: 'private-3' },
+    modelCall: async (a, input, o) => {
+      calls.push([o.provider, o.key]);
+      return 'ok';
+    },
+  });
+  const { url } = await start();
+  const graph = customTemplate();
+  graph.nodes[1].provider = 'anthropic';
+  graph.nodes[2].provider = 'gemini';
+  const trace = await events(
+    await request(url, '/api/run', {
+      task: '测试',
+      workflow: graph,
+      provider: 'openai',
+      key: 'private-1',
+      providerKeys: { anthropic: 'private-2' },
+    })
+  );
+  assert.equal(trace.at(-1).type, 'completed');
+  assert.deepEqual(calls, [
+    ['openai', 'private-1'],
+    ['anthropic', 'private-2'],
+    ['gemini', 'private-3'],
+  ]);
+  assert.ok(!JSON.stringify(trace).includes('private-'));
+  assert.ok(!(await (await fetch(url + '/api/history')).text()).includes('private-'));
+});
 test('HTTP: 两家服务商均跑通高级离线编排并保存配置、日志和历史', async (t) => {
   const { start } = await fixture(t);
   const { url } = await start();

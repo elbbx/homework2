@@ -1,6 +1,6 @@
 # Homework 2：Mini SE 多 Agent 工作流
 
-需求、设计、编码三个Agent协作完成软件开发流程。支持千问和DeepSeek，提供顺序执行、并行规划、条件审查和有限次数的修订循环，以及可编辑的可视化编排界面。
+需求、设计、编码三个 Agent 协作完成软件开发流程。提供 25 个模型接入选项，支持按节点选用不同模型、顺序执行、并行规划、条件审查和有限次数的修订循环。
 
 ## 快速运行
 
@@ -24,18 +24,22 @@ Windows也可以双击根目录的`启动.cmd`，服务就绪后自动打开浏�
 
 ## 模型配置
 
-在网页选择服务商，填写对应API Key，模型名称可按账号权限修改。也可复制`code/.env.example`为`code/.env`并配置，启动脚本自动加载。
+在「模型服务商」选择平台，填写对应 API Key，按账号权限修改模型 ID。看到「获取模型列表」时可点击查询，选择支持文本对话的模型。查询不会运行工作流。
 
-| 服务商 | 默认模型 | 默认接口地址 | Key环境变量 |
-| --- | --- | --- | --- |
-| 千问 | qwen-plus | https://dashscope.aliyuncs.com/compatible-mode/v1 | DASHSCOPE_API_KEY |
-| DeepSeek | deepseek-chat | https://api.deepseek.com | DEEPSEEK_API_KEY |
+| 分类 | 可选平台 |
+| --- | --- |
+| 国内 | 通义千问、DeepSeek、Kimi、智谱 GLM、豆包、MiniMax、百度千帆、腾讯混元、讯飞星火 |
+| 国际 | [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Claude](https://platform.claude.com/docs/en/api/messages/create)、[Gemini](https://ai.google.dev/gemini-api/docs/openai)、Grok、Mistral、Cohere、Perplexity、Groq |
+| 聚合与云服务 | 硅基流动、OpenRouter、Together AI、NVIDIA NIM、Azure OpenAI |
+| 本地与自定义 | Ollama、LM Studio、其他 OpenAI 兼容接口 |
 
-`LLM_PROVIDER`指定默认服务商（qwen或deepseek）。支持QWEN_MODEL、QWEN_BASE_URL、DEEPSEEK_MODEL、DEEPSEEK_BASE_URL。自定义基础地址需使用HTTPS，不包含/chat/completions，千问工作空间域名按控制台配置。
+长期使用可把 [code/.env.example](code/.env.example) 中需要的配置填入 `code/.env` 并重启服务。已有配置请按需追加。以 OpenAI 为例，设置 `LLM_PROVIDER=openai`、`OPENAI_API_KEY`，用 `OPENAI_MODEL` 指定模型。默认使用 Chat Completions，设置 `OPENAI_API_MODE=responses` 可改用 [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create)。其他平台的标识、密钥变量、默认地址和模型也列在示例文件中。
 
-在自定义节点的「模型服务商」和「模型名」中可分别覆盖全局选择。跨服务商运行时，网页输入的临时密钥只对全局所选服务商有效，另一家的密钥须在服务端配置。两家Key独立读取，不跨服务商回退。切换服务商会清空网页临时Key。Key不会写入历史、编排配置、报告或仓库。
+- [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/latest) 需配置 `AZURE_OPENAI_BASE_URL`，以 `/openai/v1` 结尾。模型栏填写部署名。豆包可填写方舟的接入点 ID。
+- [Ollama](https://docs.ollama.com/api/openai-models) 和 [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) 默认连接本机 11434 和 1234 端口。请先启动本地服务并选择已安装的模型。未启用鉴权时可留空密钥。
+- 其他兼容接口在服务端设置 `CUSTOM_BASE_URL`，例如 `https://example.com/v1`，不附加 `/chat/completions`。远程服务使用 HTTPS，本地服务可用回环 HTTP。填写密钥前请核对页面显示的目标主机。
 
-接口参考：[千问官方文档](https://www.alibabacloud.com/help/en/model-studio/model-calling-in-sub-workspace)、[DeepSeek官方文档](https://api-docs.deepseek.com/zh-cn/)。
+自定义节点可以覆盖全局服务商和模型。任务栏按需显示其他平台的密钥输入框，同一平台共用一份密钥，各平台独立读取。切换全局服务商会清空临时密钥。密钥不写入历史、编排配置或报告。跨平台运行会把任务及所选上游产物发送给对应平台，请按数据权限选择。
 
 ## 流程和扩展
 
@@ -85,7 +89,7 @@ cd code
 npm test
 ```
 
-当前 60 项 Node 测试覆盖基础流程、真正的并行重叠、条件分支、循环上限、失败恢复、逐节点落盘、重启恢复、两家服务商协议、密钥隔离、长输出处理、画布运行配置隔离及HTTP边界。`code/test-results/`包含历史真实调用结果和Python示例测试。
+Node 测试覆盖基础流程、并行重叠、条件分支、循环上限、失败恢复、逐节点落盘、重启恢复、模型请求与响应格式、密钥隔离、长输出处理、画布运行配置隔离及 HTTP 边界。新接入平台用模拟响应验证，实际可用模型和权限以各平台账号为准。`code/test-results/` 包含历史真实调用结果和 Python 示例测试。
 
 `npm run test:live`手动验证基础真实流程，`npm run test:live -- --advanced`验证高级流程，均会消耗API额度。高级结果单独保存到`advanced-live-result.json`，千问已真实完成并行规划及审查，使用5392 Tokens。DeepSeek没有提供真实Key，目前通过模拟接口验证协议。生成代码是否正确仍需独立验收。
 
@@ -101,7 +105,9 @@ npm test
 | code/node-editor.mjs、code/graph-canvas.mjs、code/workbench.css | 节点属性、画布交互和页面样式 |
 | code/artifacts.mjs | 版本对比、时间轴、报告和 ZIP 导出 |
 | code/server-app.mjs、code/server.mjs | 本机HTTP服务、检查点和启动入口 |
-| code/providers.mjs | 千问/DeepSeek配置及密钥隔离 |
+| code/provider-catalog.mjs | 平台预设和模型候选项 |
+| code/providers.mjs | 服务端配置、地址校验和密钥隔离 |
+| code/model-api.mjs | 请求格式、鉴权、模型列表和响应解析 |
 | code/*.test.mjs | 工作流、适配器与HTTP集成测试 |
 | code/test-results/ | 真实调用记录、生成示例及验收材料 |
 
@@ -113,7 +119,7 @@ npm test
 - 端口占用：关闭旧服务，或在code目录设置`$env:PORT='3001'`后执行`npm start`。
 - PowerShell阻止脚本：使用启动.cmd或在code目录执行`npm start`。
 - HTTP 401：检查当前服务商的Key、地域及权限。HTTP 429：检查限流和额度。
-- 输出达到长度上限：程序默认不设置输出Token预算，不发送max_tokens，由模型服务商使用其默认值。服务商自身的默认值和模型长度限制仍然有效。普通产物截断时最多自动续写两次，只有补全后才交接；审查JSON截断或连续续写仍不完整时明确失败。如需手动控制，可在.env显式设置MAX_OUTPUT_TOKENS为所选模型支持的正整数；留空或删除该变量即可取消。修改后重启服务，可恢复失败节点。自动续写会增加模型调用和Token用量。
+- 输出达到长度上限时，普通产物最多自动续写两次，审查 JSON 截断会明确失败。续写会增加调用和 Token 用量。Claude 默认设置 8192 个输出 Token，其他平台默认不指定上限。可在 `.env` 设置正整数 `MAX_OUTPUT_TOKENS`，或按平台覆盖，如 `OPENAI_MAX_OUTPUT_TOKENS`，修改后重启服务。
 - 审查未通过且到达上限：查看审查意见，修改需求或提示词后新建运行。
 
 网页需要Node.js后端，仅部署到GitHub Pages不能运行模型请求。提交或分享时不要包含.env、本地密钥笔记或运行历史。

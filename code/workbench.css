@@ -626,6 +626,30 @@ button:disabled {
 .graph-shell {
   min-width: 0;
 }
+.model-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 6px;
+}
+.model-label label {
+  margin: 0;
+}
+#list-models {
+  padding: 4px 8px;
+  font-size: 12px;
+  color: #096960;
+  background: #def4ed;
+}
+#connection,
+#provider-keys,
+#models-note {
+  overflow-wrap: anywhere;
+}
+#available-models,
+#models-note:not(:empty) {
+  margin-top: 6px;
+}
 .workspace > .toolbar {
   padding: 0 2px;
   margin-top: 2px;

@@ -24,20 +24,25 @@
           ><textarea id="task" rows="7" maxlength="8000">
 用 Python 实现一个命令行待办清单，支持添加、查看和完成任务，拒绝空标题，并处理不存在的任务编号。</textarea
           ><label for="provider">02 / 模型服务商</label
-          ><select id="provider">
-            <option value="qwen">千问 Qwen</option>
-            <option value="deepseek">DeepSeek</option></select
-          ><label for="model">模型名称</label><input id="model" value="qwen-plus" /><label for="key"
-            >03 / API Key</label
-          ><input
+          ><select id="provider" aria-describedby="connection"></select>
+          <div class="model-label">
+            <label for="model">模型名称</label>
+            <button id="list-models" type="button" hidden>获取模型列表</button>
+          </div>
+          <input id="model" list="model-options" maxlength="200" placeholder="输入模型 ID" />
+          <datalist id="model-options"></datalist>
+          <select id="available-models" aria-label="选择查询到的模型" hidden></select>
+          <div class="small" id="models-note" role="status"></div>
+          <label for="key">03 / API Key</label>
+          <input
             id="key"
             type="password"
             autocomplete="off"
             placeholder="填入当前服务商的 Key，或使用服务端配置"
           />
-          <p class="small">
-            服务端 Key 从本地 .env 读取。临时输入的 Key 不保存到浏览器配置、历史或导出文件。
-          </p>
+          <p class="small" id="connection">正在检查服务配置…</p>
+          <div id="provider-keys" hidden></div>
+          <p class="small">临时 Key 不写入配置、历史或导出文件。常用密钥可填入 code/.env。</p>
           <label><input id="demo" type="checkbox" /> 离线演示（固定示例，不调用模型）</label
           ><button id="run" class="primary">运行工作流 ↗</button
           ><button id="resume" style="width: 100%; margin-top: 9px" disabled>从未完成节点恢复</button
@@ -46,7 +51,6 @@
           ><select id="history">
             <option value="">选择最近运行记录…</option>
           </select>
-          <p class="small" id="connection">正在检查服务配置…</p>
           <p class="small" id="calls-hint">模型调用次数随编排和修复轮数变化。</p>
         </aside>
         <section class="workspace">
@@ -144,7 +148,7 @@
               ><select id="node-picker"></select>
               <div id="custom-nodes"></div>
               <p class="small">
-                勾选上游或在画布连线。同批就绪的节点并行执行。跨服务商运行时，另一家的密钥需在服务端单独配置。
+                勾选上游或在画布连线。同批就绪的节点并行执行。每个节点可单独选模型，其他服务商的密钥可在任务栏填写。
               </p>
             </aside>
           </div>
@@ -203,7 +207,7 @@
         </div>
       </div>
     </main>
-    <footer>Homework 2 · Workflow 编排 · Node.js + Qwen / DeepSeek</footer>
+    <footer>Homework 2 · Workflow 编排 · Node.js + 多模型协作</footer>
     <script type="module" src="code/app.js"></script>
   </body>
 </html>

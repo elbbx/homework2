@@ -2,6 +2,7 @@
 export function drawNodeEditor({
   $,
   make,
+  providerSettings,
   customDraft,
   selectedNode,
   customChanged,
@@ -50,7 +51,18 @@ export function drawNodeEditor({
       const wrap = make('label', label),
         input = make(tag);
       input.value = n[key] || '';
-      input.maxLength = key === 'prompt' ? 6000 : key === 'model' ? 100 : 80;
+      input.maxLength = key === 'prompt' ? 6000 : key === 'model' ? 200 : 80;
+      if (key === 'model') {
+        const provider = n.provider || $('provider').value;
+        const info = providerSettings[provider];
+        input.placeholder =
+          provider === $('provider').value ? '跟随全局模型' : info?.model || '输入模型 ID';
+        const list = make('datalist');
+        list.id = 'node-models-' + n.id;
+        for (const id of info?.models || []) list.append(new Option(id, id));
+        input.setAttribute('list', list.id);
+        wrap.append(list);
+      }
       if (tag === 'textarea') input.rows = 3;
       input.oninput = () => {
         n[key] = input.value;
@@ -84,12 +96,11 @@ export function drawNodeEditor({
       wrap.append(select);
       return wrap;
     }
-    const models = make('div', undefined, 'custom-fields');
+    const models = make('div');
     models.append(
       choice('模型服务商', 'provider', [
         ['', '跟随全局'],
-        ['qwen', '千问'],
-        ['deepseek', 'DeepSeek'],
+        ...Object.entries(providerSettings).map(([id, info]) => [id, info.name]),
       ]),
       field('模型名（选填）', 'model')
     );
