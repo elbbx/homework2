@@ -346,3 +346,22 @@ test('执行时间轴区分并行节点和失败节点', () => {
     ]
   );
 });
+test('双审查模板在离线模式合并两份意见，生成第二版并同时通过', async () => {
+  const p = await page();
+  const get = (id) => p.ids.get(id);
+  get('task').value = '审查测试';
+  get('demo').checked = true;
+  get('dual-config').click();
+  await p.api.run();
+  const state = p.api.getState();
+  assert.equal(state.status, 'completed');
+  assert.deepEqual(Object.keys(state.feedback), []);
+  assert.equal(state.attempts.code, 2);
+  assert.equal(state.attempts.requirements, 1);
+  assert.equal(state.events.filter((e) => e.type === 'branch' && !e.approved).length, 2);
+  assert.equal(state.events.filter((e) => e.type === 'branch' && e.approved).length, 2);
+  get('output-tabs')
+    .children.find((b) => b.dataset.tab === '@diff')
+    .click();
+  assert.match(get('version-note').textContent, /第 1 轮.*第 2 轮/);
+});

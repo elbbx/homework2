@@ -132,3 +132,29 @@ export function customTemplate() {
     ],
   };
 }
+export function dualReviewTemplate() {
+  const [requirements, , code] = customTemplate().nodes;
+  code.dependsOn = ['requirements'];
+  code.prompt =
+    '根据需求交付完整代码与测试。若提供 previousOutput 和 feedback，逐项修复两位审查者指出的问题，保留其他功能。';
+  const review = (id, name, prompt) => ({
+    id,
+    name,
+    role: '设计 Agent',
+    prompt,
+    dependsOn: ['code'],
+    type: 'review',
+    retryTarget: 'code',
+    maxRounds: 2,
+  });
+  return {
+    kind: 'custom',
+    forceRevisionDemo: true,
+    nodes: [
+      requirements,
+      code,
+      review('features', '功能审查', '核对原始需求和验收标准，指出遗漏与行为不符的地方。'),
+      review('quality', '质量审查', '检查实现的边界处理、可运行性与测试覆盖。'),
+    ],
+  };
+}

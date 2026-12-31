@@ -69,6 +69,7 @@ const configIds = [
   'import-config',
   'reset-config',
   'simple-config',
+  'dual-config',
 ];
 const storageKey = 'se-flow-workflow-config-v1';
 let state = { outputs: {}, messages: [], events: [] },
@@ -245,8 +246,10 @@ function travel(from, to) {
 }
 function loadPlan(raw, label) {
   const config = cleanConfig(raw);
+  const previous = isCustom() && config.kind === 'custom' ? structuredClone(customDraft) : null;
   editDraft(true);
   writeConfig(config);
+  if (previous) undo.push(previous);
   changed(label);
 }
 function writeConfig(value) {
@@ -255,6 +258,7 @@ function writeConfig(value) {
   $('workflow-kind').value = c.kind === 'custom' ? 'custom' : 'preset';
   if (c.kind === 'custom') {
     customDraft = structuredClone(c);
+    viewportState.initialized = false;
     selectedNode = c.nodes[0].id;
     renderCustomEditor();
   } else {
@@ -289,6 +293,7 @@ function nodeIds(config) {
       ];
 }
 function syncMode() {
+  $('connection').hidden = backendCompatible && $('demo').checked;
   $('force-revision').disabled = running || !$('demo').checked || !$('review-enabled').checked;
   $('max-rounds').disabled = running || !$('review-enabled').checked;
   syncActions();
@@ -366,6 +371,7 @@ function customChanged(field) {
 }
 function selectNode(id) {
   selectedNode = id;
+  if (!running) renderCustomEditor();
   $('node-picker').value = id;
   for (const c of $('custom-nodes').children) if (c.dataset?.id) c.hidden = c.dataset.id !== id;
   tab = id;
@@ -921,6 +927,8 @@ $('config-file').onchange = async () => {
   }
 };
 $('reset-config').onclick = () => loadPlan(serverDefaults, '已恢复增强流程');
+$('dual-config').onclick = () =>
+  loadPlan(customTools.dualReviewTemplate(), '已载入双审查模板，勾选离线演示即可观察合并返工');
 $('simple-config').onclick = () =>
   loadPlan(
     {

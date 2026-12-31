@@ -174,6 +174,19 @@ export function renderGraphCanvas(
       curve = Math.max(70, Math.abs(tx - x) / 2);
     return `M ${x} ${y} C ${x + curve} ${y}, ${tx - curve} ${ty}, ${tx} ${ty}`;
   };
+  // Keep a review loop outside the normal dependency path, even in a single row.
+  function returnPath(node) {
+    const target = plan.nodes.find((n) => n.id === node.retryTarget);
+    const from = node.position,
+      to = target.position;
+    const above = from.y <= to.y && Math.min(from.y, to.y) > 45;
+    const y1 = from.y + (above ? 0 : cards.get(node.id)?.offsetHeight || 94);
+    const y2 = to.y + (above ? 0 : cards.get(target.id)?.offsetHeight || 94);
+    const bend = above ? Math.max(0, Math.min(y1, y2) - 57) : Math.max(y1, y2) + 60;
+    const x1 = from.x + 110,
+      x2 = to.x + 110;
+    return `M ${x1} ${y1} C ${x1} ${bend}, ${x2} ${bend}, ${x2} ${y2}`;
+  }
   function draw() {
     lines.replaceChildren();
     const defs = svg('defs'),
@@ -190,6 +203,22 @@ export function renderGraphCanvas(
     arrow.setAttribute('fill', '#638b9c');
     marker.append(arrow);
     defs.append(marker);
+    const returnMarker = svg('marker'),
+      returnArrow = svg('path');
+    for (const [key, value] of Object.entries({
+      id: 'review-arrow',
+      viewBox: '0 0 10 10',
+      refX: 10,
+      refY: 5,
+      markerWidth: 5,
+      markerHeight: 5,
+      orient: 'auto',
+    }))
+      returnMarker.setAttribute(key, String(value));
+    returnArrow.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+    returnArrow.setAttribute('fill', '#be8b40');
+    returnMarker.append(returnArrow);
+    defs.append(returnMarker);
     lines.append(defs);
     for (const n of plan.nodes) {
       for (const from of n.dependsOn) {
@@ -219,7 +248,8 @@ export function renderGraphCanvas(
       }
       if (n.type === 'review') {
         const edge = svg('path');
-        edge.setAttribute('d', path(n.id, n.retryTarget));
+        edge.setAttribute('d', returnPath(n));
+        edge.setAttribute('marker-end', 'url(#review-arrow)');
         edge.setAttribute('class', 'graph-edge return');
         lines.append(edge);
       }
