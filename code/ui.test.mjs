@@ -613,3 +613,9 @@ test('已有有效内置或自定义草稿在首开时不被新默认重写', as
     assert.deepEqual(JSON.parse([...p.storage.values()][0]), draft);
   }
 });
+
+test('纠错来源标记与模型服务商选择框之间不显示多余文本符号', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<label for="provider">02 \/ 模型服务商<\/label>\s*<select id="provider"/,
+    '已闭合的 label 与 select 之间只允许空白，不应产生可见的孤立 >');
+});
