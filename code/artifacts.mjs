@@ -1,3 +1,5 @@
+import { presetReviewLabel } from './view-state.mjs';
+
 export function currentOutputs(s) {
   const outputs = { ...s.outputs };
   // Older saved runs may carry a decision or code from a different round.
@@ -246,6 +248,8 @@ export function report(s, ids, names, metrics) {
     '默认模型　' + s.provider + ' / ' + s.model,
   ];
   if (s.parentId) lines.push('来源运行　' + s.parentId + '，从 ' + s.rerunNode + ' 重新执行');
+  const inheritedReviewLabel = presetReviewLabel(s);
+  if (inheritedReviewLabel) lines.push(inheritedReviewLabel);
   if (s.error) lines.push('中断原因　' + s.error);
   lines.push('', '## 用户需求', s.task, '', '## 当前产物');
   for (const id of ids) {

@@ -116,16 +116,16 @@ export async function workflow({
   async function runNode(
     id,
     role,
-    { round, to = 'user', extra = '', upstream, previousOutput, feedback, parse, commit } = {}
+    { round, reviewRound, to = 'user', extra = '', upstream, previousOutput, feedback, parse, commit } = {}
   ) {
     if (isDone(id, round)) {
-      event({ type: 'skipped', agent: id, role, round });
+      event({ type: 'skipped', agent: id, role, round, reviewRound });
       return state.outputs[id];
     }
     signal?.throwIfAborted();
     state.nodeStates[id] = { status: 'running', ...(round === undefined ? {} : { round }) };
     state.phase = id;
-    event({ type: 'start', agent: id, role, round });
+    event({ type: 'start', agent: id, role, round, reviewRound });
     const input = JSON.stringify({
       task: state.task,
       upstream: upstream ?? structuredClone(state.outputs),
@@ -133,6 +133,7 @@ export async function workflow({
       previousOutput,
       feedback,
       round: round || 1,
+      reviewRound,
       nodeId: id,
     });
     try {
@@ -155,7 +156,7 @@ export async function workflow({
         content: output,
         time: new Date().toISOString(),
       });
-      event({ type: 'done', agent: id, role, round, output });
+      event({ type: 'done', agent: id, role, round, reviewRound, output });
     } catch (error) {
       state.nodeStates[id] = {
         status: signal?.aborted ? 'cancelled' : 'failed',
@@ -196,6 +197,9 @@ export async function workflow({
       });
     while (true) {
       const round = state.round;
+      // Code version numbers can start above one on a review-only fork.
+      // Its independent review budget still starts at one and survives resume.
+      const reviewRound = round - (state.reviewStartRound || 1) + 1;
       let iteration = state.iterations.find((x) => x.round === round);
       if (!iteration) {
         iteration = { round };
@@ -222,6 +226,7 @@ export async function workflow({
       if (!plan.reviewEnabled) break;
       await runNode('review', 'design', {
         round,
+        reviewRound,
         to: (review) => (review.approved ? 'user' : 'code'),
         parse: parseReview,
         extra:
@@ -236,12 +241,13 @@ export async function workflow({
         type: 'branch',
         agent: 'review',
         round,
+        reviewRound,
         approved: review.approved,
         issues: review.issues,
         to: review.approved ? 'completed' : 'code',
       });
       if (review.approved) break;
-      if (round >= plan.maxRounds)
+      if (reviewRound >= plan.maxRounds)
         throw reviewLimit(
           'review',
           `达到最大编码轮数${plan.maxRounds}，审查仍未通过：${review.issues.join('；')}`
@@ -251,7 +257,7 @@ export async function workflow({
         delete state.outputs[id];
         state.nodeStates[id] = { status: 'waiting', round: state.round };
       }
-      event({ type: 'loop', agent: 'code', from: 'review', round: state.round, issues: review.issues });
+      event({ type: 'loop', agent: 'code', from: 'review', round: state.round, reviewRound: reviewRound + 1, issues: review.issues });
       await persist();
     }
     signal?.throwIfAborted();
@@ -404,7 +410,7 @@ export function demo(agent, input) {
     return '# 测试计划（离线固定示例）\n- 空标题应抛出ValueError\n- 添加任务后可查询完整列表\n- 已存在编号可标记完成\n- 不存在编号应抛出ValueError\n此示例未执行代码，真实模式需独立验收。';
   if (agent.id === 'review')
     return JSON.stringify(
-      context.config?.forceRevisionDemo && context.round === 1
+      context.config?.forceRevisionDemo && (context.reviewRound ?? context.round) === 1
         ? { approved: false, issues: ['离线审查模拟：请补充空标题与不存在编号的边界处理说明。'] }
         : { approved: true, issues: [] }
     );

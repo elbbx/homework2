@@ -9,7 +9,7 @@ try {
   document.getElementById('resume').disabled = true;
   throw error;
 }
-const { executionConfig, needsBackendRestart } = viewState;
+const { executionConfig, needsBackendRestart, presetReviewLabel } = viewState;
 let customTools;
 try {
   customTools = await import('./custom-config.mjs');
@@ -692,7 +692,7 @@ function show() {
     ' · ' +
     total +
     ' Tokens' +
-    (state.config?.reviewEnabled ? ' · 编码轮数 ' + round : '') +
+    (state.config?.reviewEnabled ? ' · ' + (presetReviewLabel(state) || '编码轮数 ' + round) : '') +
     (state.demo ? ' · 离线示例' : '');
   $('export').disabled = $('report').disabled = running || !activeRun();
   $('copy').disabled = !selectedOutput();

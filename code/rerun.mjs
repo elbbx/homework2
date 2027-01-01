@@ -47,13 +47,22 @@ export function forkFromNode(source, target) {
         .filter((n) => n.type === 'review' && copy.attempts?.[n.id])
         .map((n) => [n.id, copy.attempts[n.id]])
     );
-  } else {
+  } else if (affected.has('code')) {
     copy.round = 1;
     copy.iterations = [];
-    if (!affected.has('code')) {
-      copy.nodeStates.code.round = 1;
-      copy.iterations.push({ round: 1, code: copy.outputs.code });
-    }
+    delete copy.reviewStartRound;
+  } else {
+    // Only the review is being rerun. Keep the code's actual version and its
+    // prior versions/messages; the review decisions themselves are invalidated.
+    // Start a fresh review budget at that version instead of renumbering it.
+    const round = copy.nodeStates.code.round ?? copy.round ?? 1;
+    copy.round = round;
+    copy.nodeStates.code.round = round;
+    copy.reviewStartRound = round;
+    copy.iterations = (copy.iterations || [])
+      .filter((i) => i.code && i.round < round)
+      .map(({ round, code }) => ({ round, code }));
+    copy.iterations.push({ round, code: copy.outputs.code });
   }
   copy.events.push({
     type: 'rerun',
