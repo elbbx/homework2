@@ -31,8 +31,14 @@ export async function customWorkflow({
   delete state.error;
   delete state.completedAt;
   delete state.retryable;
-  const { event, modelEvent, persist, fail } = trackRun(state, emit, checkpoint);
+  const { event, modelEvent, beforeModel, persist, fail } = trackRun(state, emit, checkpoint);
   const done = (id) => state.nodeStates[id]?.status === 'done';
+  function reviewsUsed(id) {
+    // Older in-flight forks had no baseline, but their event log was fork-local.
+    if (state.parentId && !state.inheritedReviewAttempts)
+      return state.events.filter((e) => e.type === 'done' && e.agent === id).length;
+    return (state.attempts[id] || 0) - (state.inheritedReviewAttempts?.[id] || 0);
+  }
   function descendants(id, set = new Set([id])) {
     for (const n of plan.nodes)
       if (n.dependsOn.includes(id) && !set.has(n.id)) {
@@ -56,8 +62,10 @@ export async function customWorkflow({
     const round = (state.attempts[n.id] || 0) + 1;
     state.nodeStates[n.id] = { status: 'running', round };
     event({ type: 'start', agent: n.id, role: n.role, round });
-    const start = Date.now();
     try {
+      await beforeModel();
+      signal?.throwIfAborted();
+      const start = Date.now();
       const upstream = Object.fromEntries(
         (n.context === 'direct' ? n.dependsOn : [...ancestors(n.id)])
           .filter((id) => Object.hasOwn(snapshot, id))
@@ -160,7 +168,8 @@ export async function customWorkflow({
         for (const id of descendants(node.retryTarget)) affected.add(id);
       }
       for (const node of plan.nodes) {
-        if (node.type === 'review' && affected.has(node.id) && state.attempts[node.id] >= node.maxRounds)
+        if (node.type !== 'review' || !affected.has(node.id)) continue;
+        if (reviewsUsed(node.id) >= node.maxRounds)
           throw reviewLimit(
             node.id,
             '节点' + node.name + '达到' + node.maxRounds + '轮审查上限，无法继续返工'

@@ -2,6 +2,12 @@
 export function trackRun(state, emit, checkpoint) {
   let queue = Promise.resolve();
   let sentInitial = false;
+  let earlyEvents = [], firstWrite;
+  const flushEarlyEvents = () => {
+    const buffered = earlyEvents;
+    earlyEvents = null;
+    for (const message of buffered) emit(message);
+  };
   const event = (detail, includeState = true) => {
     const { output, state: ignored, ...rest } = detail;
     const log = { ...rest, time: new Date().toISOString() };
@@ -16,7 +22,12 @@ export function trackRun(state, emit, checkpoint) {
         message.progress = structuredClone({ nodeStates, round, phase, timings });
       }
     }
-    emit(message);
+    if (earlyEvents === null) emit(message);
+    else {
+      earlyEvents.push(message);
+      // A validation, cancellation or storage failure may terminate before the first call.
+      if (state.status !== 'running') flushEarlyEvents();
+    }
   };
   const modelEvent = (detail) => event(detail, false);
   const persist = () => {
@@ -37,6 +48,10 @@ export function trackRun(state, emit, checkpoint) {
       });
     return queue;
   };
+  // Let every synchronous start in the first ready batch register before taking
+  // one snapshot. Publish the run ID and send model requests only after that
+  // snapshot is durable. Each execution (including a resume/fork) gets a new gate.
+  const beforeModel = () => (firstWrite ??= Promise.resolve().then(persist).then(flushEarlyEvents));
   async function fail(error, signal) {
     state.status = signal?.aborted ? 'cancelled' : 'failed';
     state.error = error.message;
@@ -50,7 +65,7 @@ export function trackRun(state, emit, checkpoint) {
     event({ type: state.status, agent: error.agent || state.phase, error: state.error });
     return state;
   }
-  return { event, modelEvent, persist, fail };
+  return { event, modelEvent, beforeModel, persist, fail };
 }
 
 export function reviewLimit(agent, message) {

@@ -97,7 +97,7 @@ export async function workflow({
   if (state.outputs.code && !state.iterations.length)
     state.iterations.push({ round: state.round, code: state.outputs.code });
   delete state.retryable;
-  const { event, modelEvent, persist, fail } = trackRun(state, emit, checkpoint);
+  const { event, modelEvent, beforeModel, persist, fail } = trackRun(state, emit, checkpoint);
   const isDone = (id, round) =>
     state.nodeStates[id]?.status === 'done' &&
     (round === undefined || state.nodeStates[id].round === round);
@@ -126,7 +126,6 @@ export async function workflow({
     state.nodeStates[id] = { status: 'running', ...(round === undefined ? {} : { round }) };
     state.phase = id;
     event({ type: 'start', agent: id, role, round });
-    const started = Date.now();
     const input = JSON.stringify({
       task: state.task,
       upstream: upstream ?? structuredClone(state.outputs),
@@ -137,6 +136,9 @@ export async function workflow({
       nodeId: id,
     });
     try {
+      await beforeModel();
+      signal?.throwIfAborted();
+      const started = Date.now();
       const output = await call(roleAgent(id, role, extra), input, modelEvent);
       signal?.throwIfAborted();
       if (typeof output !== 'string' || !output.trim()) throw Error('模型返回空内容');

@@ -41,5 +41,11 @@ test('自定义审查不接受非JSON，未提交无效审查产物',async()=>{
 });
 test('自定义节点完成后产生可恢复检查点和命名产物',async()=>{
  const checkpoints=[];const state=await workflow({task:'文档',config:{kind:'custom',nodes:[node('analyze'),node('write',['analyze'])]},checkpoint:async s=>checkpoints.push(s),call:async a=>a.id+'内容'});
- assert.equal(state.status,'completed');assert.equal(checkpoints[0].outputs.analyze,'analyze内容');assert.equal(checkpoints[0].outputs.write,undefined);assert.equal(state.outputs.write,'write内容');
+ assert.equal(state.status,'completed');
+ assert.deepEqual(checkpoints[0].outputs,{});
+ assert.equal(checkpoints[0].nodeStates.analyze.status,'running');
+ const afterAnalyze=checkpoints.find(s=>s.outputs.analyze==='analyze内容');
+ assert.ok(afterAnalyze);
+ assert.equal(afterAnalyze.outputs.write,undefined);
+ assert.equal(state.outputs.write,'write内容');
 });

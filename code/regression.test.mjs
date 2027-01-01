@@ -114,7 +114,7 @@ test('审查通过必须没有遗留问题，轮数耗尽不可恢复', async ()
   });
   assert.equal(s.retryable, false);
 });
-test('检查点偶发写入错误会重试，持续错误明确终止且保留完成节点', async () => {
+test('检查点偶发写入错误会重试，首个检查点持续失败则不调用模型；后续保存失败仍保留完成节点', async () => {
   for (const config of [{}, customTemplate()]) {
     let writes = 0;
     const s = await workflow({
@@ -128,17 +128,30 @@ test('检查点偶发写入错误会重试，持续错误明确终止且保留�
     assert.equal(s.status, 'completed');
     assert.ok(writes >= 5);
     assert.equal(s.events.filter((e) => e.type === 'checkpoint-retry').length, 1);
+    let calls = 0;
     const fail = await workflow({
       config,
       task: 'test',
-      call: demo,
+      call: (...args) => { calls++; return demo(...args); },
       checkpoint: async () => {
         throw Error('disk');
       },
     });
     assert.equal(fail.status, 'failed');
     assert.match(fail.error, /检查点/);
-    assert.equal(fail.nodeStates.requirements.status, 'done');
+    assert.equal(calls, 0);
+    assert.equal(fail.outputs.requirements, undefined);
+    const lateFailure = await workflow({
+      config,
+      task: 'test',
+      call: demo,
+      checkpoint: async (s) => {
+        if (s.outputs.requirements) throw Error('disk');
+      },
+    });
+    assert.equal(lateFailure.status, 'failed');
+    assert.match(lateFailure.error, /检查点/);
+    assert.equal(lateFailure.nodeStates.requirements.status, 'done');
   }
 });
 test('模型重试与续写进入历史，恢复设计时不混入并行分支', async () => {

@@ -37,8 +37,17 @@ export function forkFromNode(source, target) {
     if (copy.attempts) delete copy.attempts[id];
   }
   copy.messages = copy.messages.filter((m) => !affected.has(m.from));
-  if (custom) copy.iterations = copy.iterations.filter((i) => !affected.has(i.node));
-  else {
+  if (custom) {
+    copy.iterations = copy.iterations.filter((i) => !affected.has(i.node));
+    // Cached artifacts retain their version numbers and history. Their reviews
+    // were paid for in the parent; do not charge them to this new run's limit.
+    // Recompute from the retained versions, including when forking another fork.
+    copy.inheritedReviewAttempts = Object.fromEntries(
+      graph
+        .filter((n) => n.type === 'review' && copy.attempts?.[n.id])
+        .map((n) => [n.id, copy.attempts[n.id]])
+    );
+  } else {
     copy.round = 1;
     copy.iterations = [];
     if (!affected.has('code')) {
