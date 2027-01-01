@@ -80,9 +80,18 @@ export async function customWorkflow({
           .filter((r) => r.type === 'review' && r.retryTarget === n.id && state.feedback[r.id])
           .map((r) => [r.id, state.feedback[r.id]])
       );
+      const lastVersion = state.iterations.findLastIndex((i) => i.node === n.id);
+      // A review can itself be the target of a higher-level review. Include its
+      // previous decision for a new veto directed at it, but not when it merely
+      // re-evaluates a revised upstream artifact. Pending older feedback still
+      // reaches it independently of previousOutput.
+      const revisingReview = n.type === 'review' && lastVersion !== -1 &&
+        state.iterations.slice(lastVersion + 1).some(
+          (i) => Object.hasOwn(feedback, i.node) && i.review?.approved === false
+        );
       const previousOutput =
-        round > 1 && n.type !== 'review'
-          ? state.iterations.findLast((i) => i.node === n.id)?.output
+        lastVersion !== -1 && (n.type !== 'review' || revisingReview)
+          ? state.iterations[lastVersion].output
           : undefined;
       const output = await call(
         {
