@@ -10,15 +10,10 @@ function authHeaders(mode, key) {
   return headers;
 }
 
-export async function listModels({ base, protocol, key, name }) {
+async function modelListPage(url, options, name) {
   let response;
   try {
-    response = await fetch(base + '/models', {
-      method: 'GET',
-      headers: authHeaders(protocol, key),
-      redirect: 'error',
-      signal: AbortSignal.timeout(15000),
-    });
+    response = await fetch(url, options);
   } catch {
     throw Error(name + ' 模型列表请求失败，请检查服务地址和网络。');
   }
@@ -26,10 +21,37 @@ export async function listModels({ base, protocol, key, name }) {
     throw Error(name + ' 模型列表 HTTP ' + response.status + '，请检查密钥或手动填写模型 ID。');
   const data = await response.json().catch(() => null);
   if (!Array.isArray(data?.data)) throw Error('此接口未返回标准模型列表，请手动填写模型 ID。');
-  const ids = data.data
-    .map((m) => m?.id)
-    .filter((id) => typeof id === 'string' && id.length <= 200 && id.trim() && !/[\r\n]/.test(id));
-  return [...new Set(ids)].sort().slice(0, 2000);
+  return data;
+}
+
+export async function listModels({ base, protocol, key, name }) {
+  const endpoint = base + '/models';
+  const options = {
+    method: 'GET',
+    headers: authHeaders(protocol, key),
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000), // One time budget for the whole catalogue.
+  };
+  const ids = new Set();
+  const cursors = new Set();
+  let url = endpoint;
+  for (;;) {
+    const data = await modelListPage(url, options, name);
+    for (const model of data.data) {
+      const id = model?.id;
+      if (typeof id === 'string' && id.length <= 200 && id.trim() && !/[\r\n]/.test(id)) ids.add(id);
+    }
+    // Other protocols and compatible one-page catalogues keep their previous behaviour.
+    if (protocol !== 'messages' || data.has_more === false || data.has_more === undefined) break;
+    if (data.has_more !== true) throw Error(name + ' 模型列表分页信息无效，请手动填写模型 ID。');
+    const cursor = data.last_id;
+    if (typeof cursor !== 'string' || !cursor.trim())
+      throw Error(name + ' 模型列表分页缺少有效游标 last_id，请手动填写模型 ID。');
+    if (cursors.has(cursor)) throw Error(name + ' 模型列表分页游标重复，请手动填写模型 ID。');
+    cursors.add(cursor);
+    url = endpoint + '?' + new URLSearchParams({ after_id: cursor });
+  }
+  return [...ids].sort().slice(0, 2000);
 }
 
 // Keep credentials in headers. The caller chooses a preset, never an arbitrary request URL.
