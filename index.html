@@ -14,7 +14,7 @@
       <div class="layout">
         <aside class="panel">
           <h2>创建任务</h2>
-          <label for="template">需求示例</label
+          <label for="template">需求文本示例（不更改工作流）</label
           ><select id="template">
             <option value="">自由输入需求</option>
             <option value="todo">待办清单</option>
@@ -60,9 +60,16 @@
             <span class="status" id="status" role="status">等待开始</span>
           </div>
           <div class="panel editor">
-            <label for="workflow-kind">编排方式</label
+            <label for="workflow-preset">工作流预设（选择即载入独立可编辑草稿）</label>
+            <select id="workflow-preset">
+              <option value="">选择工作流预设…</option>
+            </select>
+            <p class="small" id="preset-summary" aria-live="polite">
+              预设只定义编排，不会修改任务内容或发起模型调用。
+            </p>
+            <label for="workflow-kind">高级编排方式</label
             ><select id="workflow-kind">
-              <option value="preset">内置增强／顺序模板</option>
+              <option value="preset">内置增强／顺序模板（兼容）</option>
               <option value="custom">自定义节点与依赖</option>
             </select>
             <div id="preset-editor">
@@ -119,9 +126,9 @@
               <button id="undo" disabled>撤销</button><button id="redo" disabled>重做</button
               ><button id="save-config">保存编排</button><button id="export-config">导出编排 JSON</button
               ><button id="import-config">导入编排 JSON</button
-              ><button id="reset-config">恢复增强流程</button
-              ><button id="simple-config">切换顺序流程</button>
-              <button id="dual-config">双审查模板</button>
+              ><button id="reset-config">教学：原内置增强</button
+              ><button id="simple-config">教学：原内置顺序</button>
+              <button id="dual-config">教学：原四节点双审</button>
             </div>
             <input type="file" id="config-file" accept=".json,application/json" class="visually-hidden" />
             <p class="small" id="config-message" aria-live="polite">
@@ -176,7 +183,7 @@
                 <pre id="diff"></pre>
               </div>
               <pre id="text">
-先在上方选择顺序或增强流程，然后点击运行。增强流程会实际执行并行任务、审查条件分支与有上限的修复循环。</pre
+先选择任务文本和工作流预设，再点击运行。标准开发包含独立并行规划和有上限的静态审查；教学模板可观察离线固定示例。流程完成不等于实际运行验收。</pre
               >
               <table id="trace-table" class="trace-table visually-hidden">
                 <thead>

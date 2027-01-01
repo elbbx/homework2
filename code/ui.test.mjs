@@ -8,6 +8,7 @@ import * as artifacts from './artifacts.mjs';
 import * as viewState from './view-state.mjs';
 import * as customTools from './custom-config.mjs';
 import * as canvasTools from './graph-canvas.mjs';
+import * as presetCatalog from './preset-catalog.mjs';
 import { workflow, demo } from './workflow.mjs';
 import { publicProviders } from './providers.mjs';
 import { defaultWorkflowConfig } from './workflow-config.mjs';
@@ -63,8 +64,11 @@ async function page(histories = [], settings = {}) {
     e.checked = /\bchecked\b/.test(match[2]);
     ids.set(match[3], e);
   }
-  const storage = new Map(),
-    requests = [];
+  // Existing UI regression scenarios exercise the saved legacy draft. New
+  // first-visit tests deliberately omit it to check the changed default.
+  const storage = new Map(settings.freshDraft ? [] : [[
+    'se-flow-workflow-config-v1', JSON.stringify(settings.savedDraft || defaultWorkflowConfig),
+  ]]), requests = [];
   const document = {
     getElementById: (id) => ids.get(id) || null,
     head: new Element('head'),
@@ -131,7 +135,9 @@ async function page(histories = [], settings = {}) {
     },
     localStorage: { getItem: (k) => storage.get(k) || null, setItem: (k, v) => storage.set(k, v) },
     __load: async (path) =>
-      path.includes('node-editor')
+      path.includes('preset-catalog')
+        ? presetCatalog
+        : path.includes('node-editor')
         ? nodeEditor
         : path.includes('artifacts')
           ? artifacts
@@ -567,4 +573,40 @@ test('UX U03: 真实模式明确关闭演示强制拒绝，保留独立离线偏
   assert.equal(p.api.readConfig().forceRevisionDemo,false);
   get('demo').checked=true;get('demo').onchange();
   assert.equal(get('force-revision').checked,true);
+});
+
+
+test('新网页默认标准预设，选择用途创建独立可编辑副本且不改任务内容或调用模型', async () => {
+  const p = await page([], { freshDraft: true });
+  const el = id => p.ids.get(id);
+  assert.equal(el('workflow-preset').value, 'standard');
+  assert.deepEqual(JSON.parse(JSON.stringify(p.api.readConfig())), presetCatalog.createPresetConfig('standard'));
+  assert.equal(p.storage.size, 0);
+  el('task').value = '原有任务';
+  for (const meta of presetCatalog.PRESET_CATALOG) {
+    el('workflow-preset').value = meta.id;
+    el('workflow-preset').onchange();
+    assert.equal(el('task').value, '原有任务');
+    assert.deepEqual(JSON.parse(JSON.stringify(p.api.readConfig({ keepOfflinePreference: true }))), presetCatalog.createPresetConfig(meta.id));
+  }
+  el('workflow-preset').value = 'standard';
+  el('workflow-preset').onchange();
+  const field = el('custom-nodes').querySelectorAll('textarea')[0];
+  field.value = '自定义草稿';
+  field.oninput();
+  assert.equal(el('workflow-preset').value, '');
+  assert.match(el('preset-summary').textContent, /自定义/);
+  el('undo').click();
+  assert.equal(el('workflow-preset').value, 'standard');
+  assert.equal(p.requests.length, 0);
+});
+
+test('已有有效内置或自定义草稿在首开时不被新默认重写', async () => {
+  const saved = presetCatalog.createPresetConfig('quick');
+  saved.nodes[0].name = '我自己的需求节点';
+  for (const draft of [defaultWorkflowConfig, saved]) {
+    const p = await page([], { savedDraft: draft });
+    assert.deepEqual(JSON.parse(JSON.stringify(p.api.readConfig({ keepOfflinePreference: true }))), draft);
+    assert.deepEqual(JSON.parse([...p.storage.values()][0]), draft);
+  }
 });

@@ -19,6 +19,15 @@ try {
   throw error;
 }
 const { validateCustomConfig, customTemplate } = customTools;
+let catalog;
+try {
+  catalog = await import('./preset-catalog.mjs');
+} catch (error) {
+  document.getElementById('status').textContent = '无法加载工作流预设，请重启本机服务';
+  document.getElementById('run').disabled = true;
+  throw error;
+}
+const { DEFAULT_PRESET_ID, PRESET_CATALOG, createPresetConfig, matchPreset } = catalog;
 let canvasTools;
 try {
   canvasTools = await import('./graph-canvas.mjs');
@@ -47,14 +56,8 @@ const roles = {
 };
 const baseNames = { ...names },
   baseRoles = { ...roles };
-const defaultConfig = {
-  parallelPlanning: true,
-  reviewEnabled: true,
-  maxRounds: 2,
-  forceRevisionDemo: false,
-  agentPrompts: {},
-};
 const configIds = [
+  'workflow-preset',
   'workflow-kind',
   'add-node',
   'parallel-planning',
@@ -80,7 +83,6 @@ let state = { outputs: {}, messages: [], events: [] },
   histories = [],
   liveStatuses = {},
   usageEvents = {},
-  serverDefaults = structuredClone(defaultConfig),
   backendCompatible = false;
 let providerSettings = {},
   modelQuery = 0;
@@ -263,6 +265,7 @@ function stash() {
 let draftInvalid = false;
 function invalidDraft(e) {
   draftInvalid = true;
+  refreshPresetSummary();
   configMessage(e.message, true);
   syncActions();
   $('flow').replaceChildren(make('p', '修正节点属性后即可继续编辑画布。', 'small'));
@@ -296,6 +299,7 @@ function changed(message, field) {
     return;
   }
   draftInvalid = false;
+  refreshPresetSummary();
   const saved = stash();
   configMessage(message + (saved ? ' · 已自动保存编排' : ' · 本机存储不可用'));
   syncMode();
@@ -345,6 +349,7 @@ function writeConfig(value) {
 function syncEditorMode() {
   $('preset-editor').classList.toggle('visually-hidden', isCustom());
   $('custom-editor').classList.toggle('visually-hidden', !isCustom());
+  refreshPresetSummary();
 }
 function activeConfig() {
   return activeRun() ? executionConfig(state, null) : readConfig();
@@ -1209,20 +1214,43 @@ $('config-file').onchange = async () => {
     $('config-file').value = '';
   }
 };
-$('reset-config').onclick = () => loadPlan(serverDefaults, '已恢复增强流程');
-$('dual-config').onclick = () =>
-  loadPlan(customTools.dualReviewTemplate(), '已载入双审查模板，勾选离线演示即可观察合并返工');
-$('simple-config').onclick = () =>
-  loadPlan(
-    {
-      parallelPlanning: false,
-      reviewEnabled: false,
-      maxRounds: 1,
-      forceRevisionDemo: false,
-      agentPrompts: {},
-    },
-    '已切换顺序流程'
-  );
+function populatePresetPicker() {
+  const picker = $('workflow-preset');
+  const group = (kind, title) => {
+    const el = make('optgroup');
+    el.label = title;
+    el.append(...PRESET_CATALOG.filter((p) => p.group === kind).map((p) => new Option(p.title, p.id)));
+    return el;
+  };
+  const placeholder = new Option('自定义／已修改编排（选择预设以载入副本）', '');
+  placeholder.disabled = true;
+  picker.replaceChildren(placeholder, group('production', '生产预设'), group('teaching', '兼容与教学演示'));
+}
+function refreshPresetSummary() {
+  let meta = null;
+  if (!draftInvalid) try {
+    meta = matchPreset(readConfig({ keepOfflinePreference: true }));
+  } catch {
+    /* Invalid temporary form stays editable. */
+  }
+  $('workflow-preset').value = meta?.id || '';
+  $('preset-summary').textContent = meta
+    ? meta.title + ' · ' + meta.nodeCount + '节点 · 正常首轮 ' + meta.firstCalls +
+      '次，预设上限 ' + meta.maxCalls + '次节点执行（不含重试、续写或手动恢复；不是HTTP次数）。' +
+      meta.purpose + ' 交付：' + meta.output + '。' +
+      (meta.group === 'production' ? ' 离线模式只生成固定文本，不是可执行工程；真实代码仍需独立运行验收。' : '')
+    : '当前为自定义、已修改或旧编排。选择预设只载入可编辑副本，不修改任务或历史，也不发起模型请求。';
+}
+function loadCatalogPreset(id) {
+  if (running || !id) return;
+  const meta = PRESET_CATALOG.find((p) => p.id === id);
+  if (!meta) return;
+  loadPlan(createPresetConfig(id), '已载入' + meta.title + '的独立草稿');
+}
+$('workflow-preset').onchange = () => loadCatalogPreset($('workflow-preset').value);
+$('reset-config').onclick = () => loadCatalogPreset('legacy-enhanced');
+$('dual-config').onclick = () => loadCatalogPreset('legacy-dual');
+$('simple-config').onclick = () => loadCatalogPreset('legacy-sequential');
 function fillTask(h) {
   $('task').value = h.task;
   $('demo').checked = !!h.demo;
@@ -1358,6 +1386,7 @@ $('download').onclick = () => {
 };
 
 (async () => {
+  populatePresetPicker();
   try {
     if (location.protocol === 'file:') {
       $('connection').textContent = '静态预览：运行启动.cmd后访问 http://127.0.0.1:3000';
@@ -1371,21 +1400,27 @@ $('download').onclick = () => {
       providerSettings = config.providers || providerSettings;
       populateProviders();
       $('provider').value = config.provider || 'qwen';
-      serverDefaults = cleanConfig(config.workflow || defaultConfig);
       updateProvider();
       await history();
       if (!backendCompatible) $('status').textContent = '后端版本过旧，请重启启动.cmd';
     }
-    let saved;
+    let saved, savedInvalid = false;
     try {
-      saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
-    } catch {}
-    writeConfig(saved || serverDefaults);
+      const raw = localStorage.getItem(storageKey);
+      if (raw) saved = cleanConfig(JSON.parse(raw));
+    } catch {
+      savedInvalid = true;
+    }
+    // Old saved drafts take precedence; the API server's default is unchanged.
+    // Merely opening the page never rewrites localStorage or history.
+    writeConfig(saved || createPresetConfig(DEFAULT_PRESET_ID));
     if (saved) configMessage('已载入本机保存的编排。');
+    else if (savedInvalid) configMessage('本机保存的旧编排无效；已打开默认标准草稿，未覆盖旧存档。', true);
+    else configMessage('已载入推荐标准开发预设，可选择其他用途或自由编辑。');
     lock(false);
   } catch (e) {
     log('初始化失败：' + e.message);
-    writeConfig(defaultConfig);
+    writeConfig(createPresetConfig(DEFAULT_PRESET_ID));
     lock(false);
   }
 })();
