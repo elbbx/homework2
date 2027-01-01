@@ -204,7 +204,12 @@ function invalidDraft(e) {
   configMessage(e.message, true);
   syncActions();
   $('flow').replaceChildren(make('p', '修正节点属性后即可继续编辑画布。', 'small'));
+  $('graph-context').textContent = '当前为编辑草稿。修正编排后可以继续使用画布。';
   $('output-tabs').replaceChildren();
+  // A draft has no execution timeline, even if that was the selected tab in history.
+  $('text').classList.toggle('visually-hidden', false);
+  for (const id of ['timeline', 'trace-table', 'versions'])
+    $(id).classList.toggle('visually-hidden', true);
   $('text').textContent = '等待有效的工作流配置。';
   $('metrics').textContent = '';
   for (const id of ['export', 'report', 'download', 'copy', 'rerun']) $(id).disabled = true;
@@ -1047,12 +1052,53 @@ function fillTask(h) {
   updateProvider();
   $('model').value = h.model;
 }
+// Navigating history is independent of validating a form. Keep even temporarily
+// invalid fields and editor state in memory, without retaining any API keys.
+const draftFields = [
+  'workflow-kind', 'template', 'max-rounds',
+  'prompt-requirements', 'prompt-design', 'prompt-code',
+];
+const draftChecks = ['parallel-planning', 'review-enabled', 'force-revision'];
+function snapshotDraft() {
+  return structuredClone({
+    task: $('task').value,
+    demo: $('demo').checked,
+    provider: $('provider').value,
+    model: $('model').value,
+    fields: Object.fromEntries(draftFields.map((id) => [id, $(id).value])),
+    checks: Object.fromEntries(draftChecks.map((id) => [id, $(id).checked])),
+    customDraft, selectedNode, tab, viewportState, undo, redo, lastDraft,
+  });
+}
 $('return-draft').onclick = () => {
   if (!beforeHistory || running) return;
   const d = beforeHistory;
   beforeHistory = null;
   fillTask(d);
-  loadPlan(d.config, '已返回先前的草稿');
+  for (const id of draftFields) $(id).value = d.fields[id];
+  for (const id of draftChecks) $(id).checked = d.checks[id];
+  customDraft = d.customDraft;
+  selectedNode = d.selectedNode;
+  Object.assign(viewportState, d.viewportState);
+  viewportState.initialized = !!d.viewportState.initialized;
+  undo = d.undo;
+  redo = d.redo;
+  lastDraft = d.lastDraft;
+  lastField = null; // the prior DOM input no longer exists
+  renderCustomEditor();
+  editDraft(true);
+  tab = d.tab;
+  draftInvalid = false;
+  syncEditorMode();
+  syncMode();
+  try {
+    readConfig();
+  } catch (e) {
+    invalidDraft(Error('已返回先前的草稿 · ' + e.message));
+    return;
+  }
+  configMessage('已返回先前的草稿' + (stash() ? ' · 已自动保存编排' : ' · 本机存储不可用'));
+  show();
 };
 $('history').onchange = async () => {
   const id = $('history').value;
@@ -1071,14 +1117,7 @@ $('history').onchange = async () => {
         agentPrompts: {},
       }
     );
-    if (!activeRun())
-      beforeHistory = {
-        config: readConfig(),
-        task: $('task').value,
-        demo: $('demo').checked,
-        provider: $('provider').value,
-        model: $('model').value,
-      };
+    if (!activeRun()) beforeHistory = snapshotDraft();
     state = h;
     state.outputs = currentOutputs(h);
     liveStatuses = {};

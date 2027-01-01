@@ -53,7 +53,7 @@ class Element {
     return this.onclick?.();
   }
 }
-async function page() {
+async function page(histories = []) {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8'),
     source = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   const ids = new Map();
@@ -86,7 +86,11 @@ async function page() {
         provider: 'qwen',
         providers: publicProviders({}),
       });
-    if (url === '/api/history?summary=1') return Response.json([]);
+    if (url === '/api/history?summary=1') return Response.json(histories);
+    if (url.startsWith('/api/history/')) {
+      const entry = histories.find((h) => h.id === decodeURIComponent(url.slice('/api/history/'.length)));
+      return entry ? Response.json(entry) : Response.json({}, { status: 404 });
+    }
     if (url === '/api/run') {
       const data = JSON.parse(options.body);
       requests.push(data);
@@ -383,4 +387,110 @@ test('双审查模板在离线模式合并两份意见，生成第二版并同�
     .children.find((b) => b.dataset.tab === '@diff')
     .click();
   assert.match(get('version-note').textContent, /第 1 轮.*第 2 轮/);
+});
+
+async function historyFixture(failed = false) {
+  const config = { parallelPlanning: false, reviewEnabled: false, maxRounds: 1 };
+  const state = await workflow({
+    task: failed ? '中断的记录' : '有效的记录',
+    config,
+    call: async (a, input) => {
+      if (failed && a.id === 'design') throw Error('临时中断');
+      return demo(a, input);
+    },
+  });
+  return { ...state, demo: true, provider: 'qwen', model: 'old-qwen' };
+}
+test('暂时无效的自定义草稿可浏览有效和未完成历史，返回原始输入、节点和撤销重做', async () => {
+  const finished = await historyFixture(), failed = await historyFixture(true);
+  const p = await page([finished, failed]);
+  const get = (id) => p.ids.get(id);
+  const name = () => get('custom-nodes').children.find((el) => el.dataset.id === 'code')
+    .querySelectorAll('input')[0];
+  get('task').value = '我的未完成输入';
+  get('demo').checked = true;
+  get('provider').value = 'anthropic';
+  get('provider').onchange();
+  get('model').value = 'draft-model';
+  get('key').value = 'synthetic-draft-key';
+  get('dual-config').click();
+  get('node-picker').value = 'code';
+  get('node-picker').onchange();
+  name().value = '编码草稿'; name().oninput();
+  name().value = ''; name().oninput();
+  // A single ongoing field edit can merge multiple keystrokes. The undo stack
+  // must still restore the preceding valid input and redo the unfinished value.
+  assert.equal(get('run').disabled, true);
+  get('history').value = finished.id;
+  await get('history').onchange();
+  assert.equal(p.api.getState().id, finished.id, get('config-message').textContent);
+  assert.equal(get('export').disabled, false);
+  assert.equal(get('return-draft').disabled, false);
+  get('history').value = failed.id;
+  await get('history').onchange();
+  assert.equal(p.api.getState().id, failed.id);
+  assert.equal(get('resume').disabled, false);
+  get('output-tabs').children.find((b) => b.dataset.tab === '@timeline').click();
+  get('return-draft').click();
+  assert.equal(get('task').value, '我的未完成输入');
+  assert.equal(get('provider').value, 'anthropic');
+  assert.equal(get('model').value, 'draft-model');
+  assert.equal(get('key').value, ''); // scope changes never restore API keys
+  assert.equal(get('workflow-kind').value, 'custom');
+  assert.equal(get('node-picker').value, 'code');
+  assert.equal(name().value, '');
+  assert.equal(get('run').disabled, true);
+  assert.match(get('graph-context').textContent, /当前为编辑草稿/);
+  assert.equal(get('history').value, '');
+  assert.equal(get('undo').disabled, false);
+  get('undo').click();
+  assert.equal(name().value, '编码实现');
+  assert.equal(get('run').disabled, false);
+  get('redo').click();
+  assert.equal(name().value, '');
+  assert.equal(get('run').disabled, true);
+  name().value = '修复草稿'; name().oninput();
+  assert.equal(get('run').disabled, false);
+  assert.equal(p.api.readConfig().nodes.find((n) => n.id === 'code').name, '修复草稿');
+  assert.ok(![...p.storage.values()].join().includes('synthetic-draft-key'));
+  assert.equal(finished.status, 'completed');
+});
+test('无效的内置轮数和原始提示词可原样返回，恢复合法后仍能导入导出配置', async () => {
+  const h = await historyFixture();
+  const p = await page([h]), get = (id) => p.ids.get(id);
+  get('simple-config').click();
+  get('review-enabled').checked = true;
+  get('review-enabled').onchange();
+  get('max-rounds').value = '';
+  get('max-rounds').onchange();
+  get('prompt-code').value = '  保留原始空格  ';
+  get('prompt-code').oninput();
+  assert.equal(get('run').disabled, true);
+  get('history').value = h.id;
+  await get('history').onchange();
+  assert.equal(p.api.getState().id, h.id, get('config-message').textContent);
+  get('return-draft').click();
+  assert.equal(get('max-rounds').value, '');
+  assert.equal(get('prompt-code').value, '  保留原始空格  ');
+  assert.equal(get('run').disabled, true);
+  get('max-rounds').value = '2';
+  get('max-rounds').onchange();
+  assert.equal(get('run').disabled, false);
+  assert.equal(p.api.readConfig().maxRounds, 2);
+  const config = JSON.parse(JSON.stringify(p.api.readConfig()));
+  get('save-config').click();
+  assert.deepEqual(JSON.parse([...p.storage.values()][0]), config);
+  get('dual-config').click();
+  const file = { size: 100, text: async () => JSON.stringify(config) };
+  get('config-file').files = [file];
+  await get('config-file').onchange();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.api.readConfig())), config);
+  // The valid-draft route also preserves typed but not-yet-normalized strings.
+  get('prompt-code').value = '  未裁剪的合法草稿  ';
+  get('prompt-code').oninput();
+  get('history').value = h.id;
+  await get('history').onchange();
+  get('return-draft').click();
+  assert.equal(get('prompt-code').value, '  未裁剪的合法草稿  ');
+  assert.equal(get('run').disabled, false);
 });
