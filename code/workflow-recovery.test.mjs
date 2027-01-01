@@ -185,12 +185,29 @@ for (const [label, config, roots, order] of [
       const running = await get(first.url, '/api/history/' + id);
       assert.equal(running.status, 'running');
       assert.deepEqual(running.outputs, {});
-      assert.deepEqual(JSON.parse(await readFile(join(dir, 'data', 'runs', id + '.json'), 'utf8')), running);
       for (const r of roots) {
         assert.equal(running.nodeStates[r].status, 'running');
         assert.ok(running.events.some(e => e.type === 'start' && e.agent === r));
       }
       if (config.kind === 'custom') assert.deepEqual(running.batch, roots);
+      // HTTP attempt evidence is checkpointed while the request is in flight.
+      // The immediate GET and the next disk read may otherwise observe adjacent
+      // valid snapshots. Wait for every stalled root's attempt to be persisted;
+      // no response or downstream operation can advance this batch yet.
+      let persisted = running;
+      const allAttempts = (s) => roots.every(r =>
+        s.events.some(e => e.type === 'http-attempt' && e.agent === r));
+      const until = Date.now() + 5000;
+      while (!allAttempts(persisted) && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        persisted = await get(first.url, '/api/history/' + id);
+      }
+      assert.ok(allAttempts(persisted), '每个首批真实 HTTP 尝试都应有持久化证据');
+      assert.equal(persisted.status, 'running');
+      assert.deepEqual(persisted.outputs, {});
+      assert.deepEqual(persisted.nodeStates, running.nodeStates);
+      assert.deepEqual(persisted.events.slice(0, running.events.length), running.events);
+      assert.deepEqual(JSON.parse(await readFile(join(dir, 'data', 'runs', id + '.json'), 'utf8')), persisted);
       const [exitCode, signal] = await first.stop();
       if (process.platform !== 'win32') assert.equal(signal, 'SIGKILL');
       await draining;
