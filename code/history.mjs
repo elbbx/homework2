@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
-const limit = 30;
+export const HISTORY_LIMIT = 30;
+const limit = HISTORY_LIMIT;
 const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id);
 export function summarizeRun({ id, provider, model, createdAt, task, status, demo }) {
   return { id, provider, model, createdAt, task: task.slice(0, 60), status, demo };

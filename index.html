@@ -24,7 +24,8 @@
           ><label for="task">01 / 描述你的需求</label
           ><textarea id="task" rows="7" maxlength="8000">
 用 Python 实现一个命令行待办清单，支持添加、查看和完成任务，拒绝空标题，并处理不存在的任务编号。</textarea
-          ><label for="provider">02 / 模型服务商</label
+          ><p id="correction-origin" class="small" hidden></p>
+          <button id="correction-clear" type="button" hidden>移除修复来源标记（保留文本）</button><label for="provider">02 / 模型服务商</label>
           ><select id="provider" aria-describedby="connection"></select>
           <div class="model-label">
             <label for="model">模型名称</label>
@@ -259,6 +260,19 @@
                 <textarea id="accept-notes" rows="3" maxlength="12000" disabled></textarea>
                 <div class="actions"><button id="accept-save" disabled>保存用户验收记录</button></div>
                 <p class="small" id="accept-note" role="status"></p>
+              </details>
+              <details class="delivery-details" id="delivery-correction-form">
+                <summary>从已保存的独立验收失败创建修复草稿</summary>
+                <p class="small">仅使用当前失败工件。先下载原工程和报告留档（历史仍最多保留30条）。创建新草稿不会执行模型，也不会改写原运行。</p>
+                <p class="small" id="correction-selection"></p>
+                <div id="correction-files" class="correction-files"></div>
+                <label for="correction-preview">已选源码预览（原工件内容，只读）</label>
+                <textarea id="correction-preview" rows="6" readonly></textarea>
+                <label for="correction-feedback">实际失败反馈和修复范围（可编辑，删除密钥和无关信息）</label>
+                <textarea id="correction-feedback" rows="5" disabled></textarea>
+                <label class="correction-consent"><input id="correction-consent" type="checkbox" disabled /> 我已核对所选文件、反馈与修复范围，无密钥或无关内容。</label>
+                <div class="actions"><button id="correction-create" disabled>仅生成独立修复草稿</button></div>
+                <p class="small" id="correction-note" role="status"></p>
               </details>
             </section>
             <div id="log" aria-live="polite">执行日志 / 尚无事件</div>

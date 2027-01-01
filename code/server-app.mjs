@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { openHistory, summarizeRun } from './history.mjs';
+import { openHistory, summarizeRun, HISTORY_LIMIT } from './history.mjs';
+import { verifyCorrectionSource } from './correction-draft.mjs';
 import { forkFromNode } from './rerun.mjs';
 import { prepareRunModels } from './run-models.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -25,6 +26,7 @@ for (const file of [
   'artifacts.mjs',
   'delivery.mjs',
   'delivery-ui.mjs',
+  'correction-draft.mjs',
   'run-metrics.mjs',
   'node-editor.mjs',
   'provider-catalog.mjs',
@@ -173,6 +175,15 @@ export async function createWorkflowServer({
             throw Error('流程编排与原记录不一致，请恢复原配置或新建运行');
         }
         const initial = data.rerunNode ? forkFromNode(selected, data.rerunNode) : selected;
+        let correctionSource=initial?.correctionSource;
+        if (data.correctionSource !== undefined) {
+          if (data.resume || data.rerunNode) throw Error('修复来源只能在新建独立运行时提交。');
+          const original=history.find(data.correctionSource?.sourceRunId);
+          if (!original) throw Error('修复草稿原历史不存在；请保存原始证据后重新确认来源。');
+          if (history.list.length>=HISTORY_LIMIT && history.list.at(-1)?.id===original.id)
+            throw Error('原运行已位于历史保留上限末尾；新增会淘汰原记录。请先保存原包和验收报告、处理历史。');
+          correctionSource=await verifyCorrectionSource(original,data.correctionSource,data.task);
+        }
         const routes = prepareRunModels({ data, env, config, initial, extraKeys });
         const { provider, model, executionModels } = routes;
         const current = new AbortController();
@@ -202,6 +213,7 @@ export async function createWorkflowServer({
             executionModels,
             usage: structuredClone(usage),
             requestMeter: { ...requestMeter },
+            ...(correctionSource ? {correctionSource} : {}),
           });
         let terminal;
         const emit = (e) => {

@@ -91,6 +91,19 @@ const extraKeys = new Map();
 const providerLabel = (id) => providerSettings[id]?.name || id || '千问';
 let customDraft = customTemplate();
 let presetDemoPreference = false;
+let correctionDraftInfo = null;
+function syncCorrectionOrigin() {
+  const source=activeRun()?state.correctionSource:correctionDraftInfo?.source;
+  $('correction-origin').hidden=!source;
+  $('correction-clear').hidden=!source || activeRun();
+  $('correction-clear').disabled=running;
+  if (!source) { $('correction-origin').textContent='';return; }
+  const edited=activeRun()?source.taskEdited:$('task').value!==correctionDraftInfo.initialTask;
+  $('correction-origin').textContent='来源：验收失败工件 '+source.sourceRunId+' / '+source.source+' / 第 '+(source.version??'未记录')+' 版；下载SHA-256 '+source.downloadSha+
+    '。用户选择 '+source.files.length+' 文件'+(source.completeSelection?'（原包已识别文件全部选中）':'（部分材料）')+'。'+
+    (edited?'任务文本已编辑，来源仅代表创建时工件，不证明修改后的文本仍逐字匹配。':'')+
+    (activeRun()?' 外部失败信息是用户记录；新工程需另行实际验收。':' 请审核完整任务文本，手动点击运行后才调用模型。');
+}
 function bindNodeNames(config) {
   for (const k of Object.keys(names)) delete names[k];
   Object.assign(names, baseNames);
@@ -232,6 +245,7 @@ function syncActions() {
     }
   }
   syncNodeModels();
+  syncCorrectionOrigin();
   $('run-lifecycle').textContent = running
     ? '当前页正在执行。关闭或刷新运行页会中止，请从历史检查点恢复。'
     : remoteBusy
@@ -245,6 +259,7 @@ function syncActions() {
 }
 function editDraft(force = false) {
   if (running || (!activeRun() && !force)) return;
+  if (activeRun()) correctionDraftInfo=null;
   state = { outputs: {}, messages: [], events: [] };
   liveStatuses = {};
   usageEvents = {};
@@ -1029,6 +1044,8 @@ async function run(resume = false, rerunNode) {
   }
   if (checkingBusy) return;
   const expectedRun = resume || rerunNode ? state.id : null;
+  const pendingCorrection = !resume && !rerunNode && !activeRun() ? correctionDraftInfo : null;
+  const expectedTask = pendingCorrection ? $('task').value : null;
   checkingBusy = true;
   syncActions();
   try {
@@ -1045,6 +1062,9 @@ async function run(resume = false, rerunNode) {
     return;
   }
   if (expectedRun && state.id !== expectedRun) return;
+  if (pendingCorrection && (activeRun() || pendingCorrection!==correctionDraftInfo || $('task').value!==expectedTask)) {
+    log('修复草稿在确认空闲期间已变化，请检查后再次点击运行。');return;
+  }
   let config;
   try {
     config = readConfig();
@@ -1102,12 +1122,14 @@ async function run(resume = false, rerunNode) {
         resumeId,
         rerunNode,
         workflow: config,
+        ...(pendingCorrection ? {correctionSource:pendingCorrection.source} : {}),
       }),
     });
     if (!response.ok) {
       if (response.status === 409) remoteBusy = true;
       throw Error((await response.json()).error);
     }
+    if (pendingCorrection) correctionDraftInfo=null;
     announceRunChange();
     const reader = response.body.getReader(),
       decoder = new TextDecoder();
@@ -1194,6 +1216,7 @@ $('add-node').onclick = () => {
 };
 $('template').onchange = () => {
   if (templates[$('template').value]) {
+    correctionDraftInfo=null;
     $('task').value = templates[$('template').value];
     editDraft();
     show();
@@ -1205,6 +1228,7 @@ for (const id of ['task', 'model'])
       editDraft();
       show();
     }
+    syncCorrectionOrigin();
   };
 for (const id of ['parallel-planning', 'review-enabled', 'max-rounds', 'force-revision'])
   $(id).onchange = () => {
@@ -1280,6 +1304,7 @@ $('reset-config').onclick = () => loadCatalogPreset('legacy-enhanced');
 $('dual-config').onclick = () => loadCatalogPreset('legacy-dual');
 $('simple-config').onclick = () => loadCatalogPreset('legacy-sequential');
 function fillTask(h) {
+  correctionDraftInfo=null;
   $('task').value = h.task;
   $('demo').checked = !!h.demo;
   $('provider').value = h.provider || 'qwen';
@@ -1301,7 +1326,7 @@ function snapshotDraft() {
     model: $('model').value,
     fields: Object.fromEntries(draftFields.map((id) => [id, $(id).value])),
     checks: Object.fromEntries(draftChecks.map((id) => [id, $(id).checked])),
-    customDraft, selectedNode, tab, viewportState, undo, redo, lastDraft, presetDemoPreference,
+    customDraft, selectedNode, tab, viewportState, undo, redo, lastDraft, presetDemoPreference, correctionDraftInfo,
   });
 }
 $('return-draft').onclick = () => {
@@ -1322,6 +1347,7 @@ $('return-draft').onclick = () => {
   lastField = null; // the prior DOM input no longer exists
   renderCustomEditor();
   editDraft(true);
+  correctionDraftInfo=d.correctionDraftInfo || null;
   tab = d.tab;
   draftInvalid = false;
   syncEditorMode();
@@ -1411,8 +1437,22 @@ $('download').onclick = () => {
   if (files.length) log('已请求下载 ' + files.length + ' 个文件，请检查文件名后独立验收。');
 };
 
+function createCorrection(result) {
+  if (running || !activeRun() || state.id!==result.source.sourceRunId)
+    throw Error('已离开对应失败工件，请重新打开原历史记录。');
+  if (histories.length>=30 && histories.at(-1)?.id===state.id)
+    throw Error('原运行位于30条历史上限的最后一条，新增会淘汰原记录。请先保存原包与验收报告、处理历史后再创建。');
+  loadCatalogPreset('repair');
+  $('demo').checked=false;
+  $('template').value='';
+  $('task').value=result.task;
+  correctionDraftInfo={source:result.source,initialTask:result.task};
+  syncMode();show();
+  configMessage('已创建独立定向修复草稿。请核对任务与选中材料；尚未运行模型，原记录保留。');
+}
+$('correction-clear').onclick=()=>{ if (!running && !activeRun()) { correctionDraftInfo=null;syncCorrectionOrigin(); } };
 const deliveryPanel = createDeliveryPanel({ $, make, Option,
-  storage:{ getItem:key=>localStorage.getItem(key), setItem:(key,value)=>localStorage.setItem(key,value) }, download, log });
+  storage:{ getItem:key=>localStorage.getItem(key), setItem:(key,value)=>localStorage.setItem(key,value) }, download, log, createCorrection });
 
 (async () => {
   populatePresetPicker();

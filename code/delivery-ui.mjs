@@ -2,10 +2,12 @@ import {
   deliveryChoice, currentNodeExport, deliveryArtifact, fingerprintArtifact,
   workflowLabel, reviewStatus, acceptanceLabel, readAcceptance, saveAcceptance, deliverySummary,
 } from './delivery.mjs';
+import { correctionEligibility, correctionDraft, feedbackText } from './correction-draft.mjs';
 
-export function createDeliveryPanel({ $, make, Option, storage, download, log }) {
+export function createDeliveryPanel({ $, make, Option, storage, download, log, createCorrection }) {
   let view, selected = '', selectedRun = '', signature, ready = null, pending = null, generation = 0;
   let stored = null, problem = '';
+  let readyArtifact = null, correctionRevision = 0, correctionBusy = false, choices = [];
   const fields = ['status', 'method', 'command', 'exit', 'passed', 'failed', 'unverified', 'notes'];
   const field = name => $('accept-' + name);
   const text = (id, value) => { $(id).textContent = value; };
@@ -46,8 +48,43 @@ export function createDeliveryPanel({ $, make, Option, storage, download, log })
     if (!entries.length) entries.push(make('li', '暂无文件。', 'small'));
     $(id).replaceChildren(...entries);
   }
+  function correctionNote(message, error=false) {
+    text('correction-note',message);$('correction-note').dataset.kind=error?'error':'';
+  }
+  function correctionInputsChanged() {
+    correctionRevision++;
+    $('correction-consent').checked=false;
+    const selected=new Set(choices.filter(x=>x.checked).map(x=>x.value));
+    const files=readyArtifact?.files.filter(f=>selected.has(f.name)) || [];
+    $('correction-preview').value=files.map(f=>'文件：'+f.name+'\n'+f.content).join('\n\n');
+    text('correction-selection','已选择 '+files.length+' / '+(readyArtifact?.files.length || 0)+' 个文件。'+
+      (files.length && (files.length!==readyArtifact.files.length || readyArtifact.omitted.length)
+        ? ' 仅部分材料已选；未提供文件将明确标记。' : ''));
+  }
+  function resetCorrection() {
+    correctionRevision++;correctionBusy=false;choices=[];
+    const eligible=correctionEligibility(ready,stored);
+    $('correction-feedback').value=eligible.ok?feedbackText(stored):'';
+    $('correction-feedback').disabled=!eligible.ok;
+    $('correction-consent').checked=false;$('correction-consent').disabled=!eligible.ok;
+    $('correction-create').disabled=!eligible.ok || typeof createCorrection!=='function';
+    $('correction-preview').value='';
+    text('correction-selection',eligible.ok?'请选择实际相关文件；默认没有选择。':'');
+    const labels=[];
+    if (eligible.ok) for (const file of ready.files) {
+      const checkbox=make('input');checkbox.type='checkbox';checkbox.value=file.name;checkbox.checked=false;
+      checkbox.dataset.correctionFile=file.name;checkbox.onchange=correctionInputsChanged;
+      choices.push(checkbox);
+      const label=make('label');label.append(checkbox,make('span',file.name+' · '+file.bytes+' B · '+file.sha256));
+      labels.push(label);
+    }
+    // Replace the previous artifact's options, not merely hide them.
+    $('correction-files').replaceChildren(...labels);
+    correctionNote(eligible.ok?'仅创建可编辑修复草稿，不运行模型。源双指纹绑定已保留；请先下载原工程/报告留档。':eligible.reason);
+  }
   function clear(reason) {
-    signature = undefined;ready = null;pending = null;stored = null;problem = '';
+    signature = undefined;ready = null;readyArtifact = null;pending = null;stored = null;problem = '';
+    resetCorrection();
     generation++;
     controls(true);fill(null);verdict();
     text('delivery-file-note', reason);
@@ -73,8 +110,8 @@ export function createDeliveryPanel({ $, make, Option, storage, download, log })
         (item.omitted.length ? '；以下文件未导出：' + item.omitted.map(x=>x.label+'：'+x.reason).join('；') : '');
     }
   }
-  function presentSnapshot(snapshot) {
-    ready = snapshot;
+  function presentSnapshot(snapshot, artifact) {
+    ready = snapshot;readyArtifact=artifact;
     list('delivery-files', snapshot.files, snapshot.omitted, snapshot.source, snapshot.version);
     text('delivery-manifest-hash', snapshot.manifestSha);
     text('delivery-download-hash', snapshot.downloadSha);
@@ -90,7 +127,7 @@ export function createDeliveryPanel({ $, make, Option, storage, download, log })
     text('delivery-download-top', caption);
     try { stored = readAcceptance(storage, snapshot); problem = ''; }
     catch (e) { stored = null; problem = '本机验收记录读取失败：' + e.message; }
-    fill(stored);verdict();controls(false);
+    fill(stored);verdict();controls(false);resetCorrection();
   }
 
   function render(next) {
@@ -137,7 +174,7 @@ export function createDeliveryPanel({ $, make, Option, storage, download, log })
     list('delivery-files',item.files,item.omitted,item.source,item.version);
     pending = fingerprintArtifact(item).then(snapshot => {
       if (generation !== id) return null;
-      presentSnapshot(snapshot);
+      presentSnapshot(snapshot,item);
       return snapshot;
     }).catch(e => {
       if (generation !== id) return null;
@@ -165,11 +202,37 @@ export function createDeliveryPanel({ $, make, Option, storage, download, log })
     try {
       const input = Object.fromEntries(fields.map(key => [key,field(key).value]));
       stored = saveAcceptance(storage,ready,input);
-      problem = '';verdict();
+      problem = '';verdict();resetCorrection();
       log('已保存独立验收用户记录（本机浏览器）；实际程序未由工作台执行。');
     } catch (e) {
       problem = e.message;
       verdict();
+    }
+  };
+
+  $('correction-feedback').oninput=correctionInputsChanged;
+  $('correction-consent').onchange=()=>{correctionRevision++;};
+  $('correction-create').onclick=async()=>{
+    if (correctionBusy || !ready || !readyArtifact || $('correction-create').disabled) return;
+    const id=generation, revision=correctionRevision;
+    const record=stored, snapshot=ready, artifact=readyArtifact;
+    const selected=choices.filter(x=>x.checked).map(x=>x.value);
+    try {
+      correctionBusy=true;$('correction-create').disabled=true;
+      const saved=readAcceptance(storage,snapshot);
+      if (!saved || JSON.stringify(saved)!==JSON.stringify(record))
+        throw Error('失败验收记录已变化，请重新打开当前历史或重新保存验收。');
+      const result=await correctionDraft({snapshot,artifact,record:saved,selected,
+        feedback:$('correction-feedback').value,confirmed:$('correction-consent').checked});
+      if (id!==generation) return;
+      if (revision!==correctionRevision) throw Error('准备期间文件选择或反馈已变化，请重新确认后创建。');
+      await createCorrection(result);
+    } catch(e) {
+      if (id===generation) correctionNote(e.message,true);
+    } finally {
+      if (id===generation) {
+        correctionBusy=false;$('correction-create').disabled=!correctionEligibility(ready,stored).ok;
+      }
     }
   };
 

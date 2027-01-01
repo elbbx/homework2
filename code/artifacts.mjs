@@ -250,6 +250,15 @@ export function report(s, ids, names, metrics) {
     '默认模型　' + s.provider + ' / ' + s.model,
   ];
   if (s.parentId) lines.push('来源运行　' + s.parentId + '，从 ' + s.rerunNode + ' 重新执行');
+  if (s.correctionSource) {
+    const source=s.correctionSource;
+    lines.push('独立修复草稿来源（用户记录验收失败，不代表服务认证外部测试）：'+source.sourceRunId,
+      '原节点 / 版本：'+source.source+' / '+(source.version??'未记录'),
+      '原工件清单SHA-256：'+source.manifestSha,
+      '原下载SHA-256：'+source.downloadSha,
+      '创建草稿时选中：'+source.files.map(f=>f.name).join('；')+(source.completeSelection?'（已识别文件全部）':'（部分材料）'),
+      source.taskEdited?'任务文本已编辑；来源仅描述创建时工件，非编辑后字节证明。':'任务文本与初创草稿匹配。');
+  }
   const inheritedReviewLabel = presetReviewLabel(s);
   if (inheritedReviewLabel) lines.push(inheritedReviewLabel);
   if (s.error) lines.push('中断原因　' + s.error);

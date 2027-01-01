@@ -32,3 +32,10 @@
   .delivery-states { grid-template-columns: 1fr; }
   .delivery-inputs { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+.correction-files { max-height: 220px; overflow: auto; font-size: 12px; overflow-wrap:anywhere; }
+.correction-files label, .correction-consent { display:flex; align-items:flex-start; gap:8px; }
+.correction-files label { margin:6px 0; }
+.correction-files input, .correction-consent input { flex:none; margin:4px 0 0; }
+#correction-preview { font: 12px/1.5 Consolas,monospace; }
+#correction-note[data-kind='error'] { color:#9b3028;font-weight:600; }
+#correction-origin { overflow-wrap:anywhere; background:#eaf2f3; padding:8px; border-radius:6px; }
