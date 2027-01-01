@@ -25,6 +25,16 @@ function endpoint(id, base) {
   return { base: url.href.replace(/\/+$/, ''), requiresKey: !allowLocal, host: url.host };
 }
 
+export const configuredModel = (provider, env) =>
+  env[envNames(provider).model]?.trim() || providers[provider].model;
+
+export function checkedModel(value, fallback = '') {
+  if (value != null && typeof value !== 'string') throw Error('模型名称无效');
+  const model = value?.trim() || fallback;
+  if (model.length > 200 || /[\r\n\0]/.test(model)) throw Error('模型名称无效');
+  return model;
+}
+
 export function providerConfig(provider, env = process.env) {
   if (!isProvider(provider)) throw Error('请选择支持的模型服务商');
   const item = providers[provider],
@@ -37,7 +47,7 @@ export function providerConfig(provider, env = process.env) {
     provider,
     name: item.name,
     base: env[names.base]?.trim() || item.base,
-    model: env[names.model]?.trim() || item.model,
+    model: configuredModel(provider, env),
     key: env[names.key]?.trim() || '',
     maxTokens,
     protocol: item.protocol,
@@ -96,10 +106,8 @@ export function resolveConfig(data, env = process.env, { needModel = true } = {}
     config.requiresKey = requiresKey;
   } else if (!data.demo) throw Error('请在 code/.env 设置 ' + envNames(id).base + ' 并重启服务');
   if (data.key != null && typeof data.key !== 'string') throw Error('API Key 格式无效');
-  if (data.model != null && typeof data.model !== 'string') throw Error('模型名称无效');
   config.key = data.key?.trim() || config.key;
-  config.model = data.model?.trim() || config.model;
-  if (config.model.length > 200 || /[\r\n\0]/.test(config.model)) throw Error('模型名称无效');
+  config.model = checkedModel(data.model, config.model);
   if (!data.demo) {
     if (needModel && !config.model)
       throw Error('请填写 ' + config.name + (id === 'azure' ? ' 部署名称' : ' 模型名称'));

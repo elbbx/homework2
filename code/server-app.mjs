@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { openHistory, summarizeRun } from './history.mjs';
 import { forkFromNode } from './rerun.mjs';
+import { prepareRunModels } from './run-models.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { workflow, callModel, demo } from './workflow.mjs';
 import { listModels } from './model-api.mjs';
@@ -151,7 +152,6 @@ export async function createWorkflowServer({
           data.workflow ?? selected?.config ?? (selected ? legacy : defaultWorkflowConfig)
         );
         if (config.forceRevisionDemo && !data.demo) throw Error('强制修订仅用于离线演示，请关闭该选项');
-        const custom = config.kind === 'custom';
         const extraKeys = data.providerKeys ?? {};
         if (
           typeof extraKeys !== 'object' ||
@@ -159,41 +159,15 @@ export async function createWorkflowServer({
           Object.entries(extraKeys).some(([id, v]) => !isProvider(id) || typeof v !== 'string')
         )
           throw Error('多服务商密钥格式无效');
-        const defaults = resolveConfig({ ...data, demo: custom || data.demo }, env);
-        const { model, provider } = defaults;
-        const byId = new Map();
-        if (custom)
-          for (const node of config.nodes) {
-            const p = node.provider || provider;
-            const resolved = resolveConfig(
-              {
-                demo: data.demo,
-                provider: p,
-                model: node.model || (p === provider ? model : undefined),
-                key: p === provider ? data.key : extraKeys[p],
-              },
-              env
-            );
-            byId.set(node.id, resolved);
-          }
-        const executionModels = Object.fromEntries(
-          [...byId].map(([id, { provider, model }]) => [id, { provider, model }])
-        );
         if (selected) {
-          if (
-            selected.task !== data.task ||
-            selected.demo !== !!data.demo ||
-            selected.model !== model ||
-            (selected.provider || 'qwen') !== provider
-          )
-            throw Error('需求、模式、服务商和模型必须与原记录相同');
-          if (
-            !isDeepStrictEqual(config, validateWorkflowConfig(selected.config || legacy)) ||
-            (selected.executionModels && !isDeepStrictEqual(executionModels, selected.executionModels))
-          )
-            throw Error('流程编排或节点模型与原记录不一致，请恢复原配置或新建运行');
+          if (selected.task !== data.task || !!selected.demo !== !!data.demo)
+            throw Error('需求和模式必须与原记录相同');
+          if (!isDeepStrictEqual(config, validateWorkflowConfig(selected.config || legacy)))
+            throw Error('流程编排与原记录不一致，请恢复原配置或新建运行');
         }
         const initial = data.rerunNode ? forkFromNode(selected, data.rerunNode) : selected;
+        const routes = prepareRunModels({ data, env, config, initial, extraKeys });
+        const { provider, model, executionModels } = routes;
         const current = new AbortController();
         controller = current;
         const signal = current.signal;
@@ -215,6 +189,9 @@ export async function createWorkflowServer({
           });
         let terminal;
         const emit = (e) => {
+          // Rework can reopen nodes that were complete on entry. Check the new
+          // pending set before *any* model call in that revision batch.
+          if (e.type === 'loop') routes.preflight(e.state || e.progress);
           if (e.type === 'usage') {
             const previous = usage[e.agent] || {};
             usage[e.agent] = {
@@ -248,7 +225,7 @@ export async function createWorkflowServer({
               await delay(demoDelay, undefined, { signal });
               return demo(a, input);
             }
-            return modelCall(a, input, { ...(byId.get(a.id) || defaults), emit: modelEvent, signal });
+            return modelCall(a, input, { ...routes.forNode(a.id), emit: modelEvent, signal });
           },
         });
         decorate(last);
