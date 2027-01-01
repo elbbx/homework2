@@ -29,6 +29,7 @@ for (const file of [
   'node-editor.mjs',
   'provider-catalog.mjs',
   'custom-config.mjs',
+  'acceptance-prompts.mjs',
   'workflow-config.mjs',
   'preset-catalog.mjs',
   'graph-canvas.mjs',

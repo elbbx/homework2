@@ -1,4 +1,5 @@
 import { isProvider } from './provider-catalog.mjs';
+import { acceptanceCases, oraclePlan, oracleImplementation, oracleReview } from './acceptance-prompts.mjs';
 export function validateCustomConfig(value) {
   if (
     !value ||
@@ -111,7 +112,7 @@ export function customTemplate() {
         name: '需求分析',
         role: '需求 Agent',
         type: 'agent',
-        prompt: '分析用户需求，明确功能、输入输出、边界条件和验收标准。',
+        prompt: '分析用户需求，明确功能、输入输出、边界条件和验收标准。' + acceptanceCases,
         dependsOn: [],
       },
       {
@@ -119,7 +120,7 @@ export function customTemplate() {
         name: '架构设计',
         role: '设计 Agent',
         type: 'agent',
-        prompt: '根据需求设计可运行的软件架构、接口和数据结构。',
+        prompt: '根据需求设计可运行的软件架构、接口和数据结构。' + oraclePlan,
         dependsOn: ['requirements'],
       },
       {
@@ -127,7 +128,7 @@ export function customTemplate() {
         name: '编码实现',
         role: '编码 Agent',
         type: 'agent',
-        prompt: '根据上游需求与设计输出完整源码、测试与运行说明。不得声称已经执行代码。',
+        prompt: '根据上游需求与设计输出完整源码、测试与运行说明。每个文件独立具名围栏，保留必要路径。不得声称已经执行代码。' + oracleImplementation,
         dependsOn: ['design'],
       },
     ],
@@ -137,7 +138,7 @@ export function dualReviewTemplate() {
   const [requirements, , code] = customTemplate().nodes;
   code.dependsOn = ['requirements'];
   code.prompt =
-    '根据需求交付完整代码与测试。若提供 previousOutput 和 feedback，逐项修复两位审查者指出的问题，保留其他功能。';
+    '根据需求交付完整代码与测试及运行说明，各个必要文件使用独立具名围栏。若提供 previousOutput 和 feedback，逐项修复两位审查者指出的问题，保留其他功能和完整文件。不得声称已经执行代码。' + oracleImplementation;
   const review = (id, name, prompt) => ({
     id,
     name,
@@ -154,8 +155,8 @@ export function dualReviewTemplate() {
     nodes: [
       requirements,
       code,
-      review('features', '功能审查', '核对原始需求和验收标准，指出遗漏与行为不符的地方。'),
-      review('quality', '质量审查', '检查实现的边界处理、可运行性与测试覆盖。'),
+      review('features', '功能审查', '核对原始需求和验收标准，指出遗漏与行为不符的地方。' + oracleReview),
+      review('quality', '质量审查', '检查实现的边界处理、可运行性与测试覆盖。' + oracleReview),
     ],
   };
 }

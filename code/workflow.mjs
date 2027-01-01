@@ -4,25 +4,26 @@ import { providerName } from './provider-catalog.mjs';
 import { validateWorkflowConfig } from './workflow-config.mjs';
 import { trackRun, reviewLimit } from './run-state.mjs';
 import { customWorkflow } from './custom-workflow.mjs';
+import { acceptanceCases, oraclePlan, oracleImplementation, oracleReview } from './acceptance-prompts.mjs';
 
 export const agents = [
   {
     id: 'requirements',
     name: '需求 Agent',
     prompt:
-      '你是需求分析Agent。将用户需求整理为明确的功能需求、输入输出、边界条件和可验证的验收标准。用中文Markdown输出，不虚构用户背景。',
+      '你是需求分析Agent。将用户需求整理为明确的功能需求、输入输出、边界条件和可验证的验收标准。用中文Markdown输出，不虚构用户背景。' + acceptanceCases,
   },
   {
     id: 'design',
     name: '设计 Agent',
     prompt:
-      '你是软件设计Agent。读取需求Agent的产物，设计最小可运行方案，说明模块、数据结构、接口、流程和测试方案。优先使用Python标准库，输出中文Markdown。',
+      '你是软件设计Agent。读取需求Agent的产物，设计最小可运行方案，说明模块、数据结构、接口、流程和测试方案。优先使用用户指定的技术栈，未指定且适合小工具时优先Python标准库，输出中文Markdown。' + acceptanceCases,
   },
   {
     id: 'code',
     name: '编码 Agent',
     prompt:
-      '你是编码Agent。依据共享状态中的需求和设计实现完整可运行代码，默认Python标准库。输出文件名、完整代码块、运行方式和验收示例。不要只给伪代码。不要声称已运行或测试生成的代码。',
+      '你是编码Agent。依据共享状态中的需求和设计实现完整可运行代码，默认Python标准库（用户指定的技术栈优先）。输出完整项目，每个必要文件独立具名围栏，保留原目录、运行方式和验收示例。不要只给伪代码。不要声称已运行或测试生成的代码。' + oracleImplementation,
   },
 ];
 export function parseReview(output) {
@@ -185,7 +186,7 @@ export async function workflow({
           to: 'code',
           upstream: snapshot,
           extra:
-            '本节点负责测试计划。只输出验收测试清单、边界输入、预期结果和测试代码设计，不重复架构设计。',
+            '本节点负责测试计划。只输出验收测试清单、边界输入、预期结果和测试代码设计，不重复架构设计。' + oraclePlan,
         }),
       ]);
       event({ type: 'parallel', phase: 'end', agents: ['design', 'testplan'] });
@@ -195,6 +196,7 @@ export async function workflow({
       await runNode('design', 'design', {
         to: 'code',
         upstream: { requirements: state.outputs.requirements },
+        extra: '本流程无独立测试规划节点，请简要给验收案例。' + oraclePlan,
       });
     while (true) {
       const round = state.round;
@@ -219,7 +221,7 @@ export async function workflow({
         feedback: previous?.review,
         to: plan.reviewEnabled ? 'review' : 'user',
         extra:
-          round > 1 ? '这是修复迭代。必须根据上一次审查issues修复已有代码，保留完整可运行代码。' : '',
+          round > 1 ? '这是修复迭代。根据上一次审查issues定位最小相关改动（可能是实现或错误断言），保留完整可运行代码、必要未改动文件和正确测试。' : '',
         commit: (output) => {
           iteration.code = output;
         },
@@ -231,7 +233,7 @@ export async function workflow({
         to: (review) => (review.approved ? 'user' : 'code'),
         parse: parseReview,
         extra:
-          '本节点审查编码Agent产物与需求、设计、测试计划的一致性。不得声称已运行代码。只返回JSON对象，不要Markdown：{"approved":true或false,"issues":["具体问题"]}。存在未满足的需求或明显Bug时approved为false并列出问题，符合要求时approved为true且issues为空数组。',
+          '本节点审查编码Agent产物与需求、设计、测试计划的一致性。' + oracleReview + '只返回JSON对象，不要Markdown：{"approved":true或false,"issues":["具体问题"]}。存在未满足的需求或明确阻断问题时approved为false并列出问题，符合要求时approved为true且issues为空数组。',
         commit: (output, review) => {
           iteration.review = review;
           iteration.reviewOutput = output;
