@@ -18,10 +18,13 @@ function asset(path, file, type = 'text/javascript') {
 for (const path of ['/', '/index.html']) asset(path, '../index.html', 'text/html');
 asset('/app.js', './app.js');
 asset('/code/workbench.css', './workbench.css', 'text/css');
+asset('/code/delivery.css', './delivery.css', 'text/css');
 for (const file of [
   'app.js',
   'view-state.mjs',
   'artifacts.mjs',
+  'delivery.mjs',
+  'delivery-ui.mjs',
   'node-editor.mjs',
   'provider-catalog.mjs',
   'custom-config.mjs',

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>SE Flow · 多 Agent 协作工作台</title>
     <link rel="stylesheet" href="/code/workbench.css" />
+    <link rel="stylesheet" href="/code/delivery.css" />
   </head>
   <body>
     <header><b>◈ SE Flow</b><span>软件工程项目实践 / HOMEWORK 02</span></header>
@@ -168,7 +169,8 @@
             <div class="actions" style="margin-top: 16px">
               <button id="report" disabled>导出实验报告</button
               ><button id="copy" disabled>复制当前产物</button
-              ><button id="download" disabled>下载代码块</button
+              ><button id="download" disabled>下载当前节点</button
+              ><button id="delivery-download-top" disabled>下载完整工程</button
               ><button id="rerun" disabled title="保留上游和无关分支，在新记录中重跑当前节点及后继">
                 从当前节点重跑
               </button>
@@ -196,6 +198,64 @@
                 <tbody id="trace-body"></tbody>
               </table>
             </div>
+            <section class="delivery-card" id="delivery-card" aria-label="工程交付与独立验收">
+              <h3>工程交付与独立验收</h3>
+              <div class="delivery-states">
+                <div><b>工作流状态</b><span id="delivery-workflow-state">未运行</span></div>
+                <div><b>模型静态审查</b><span id="delivery-review-state">未运行</span></div>
+                <div><b>独立业务验收</b><span id="delivery-acceptance-state">独立验收未验证</span></div>
+              </div>
+              <p class="small">模型审查通过不等于独立业务验收通过。本工作台不自动运行生成的程序。</p>
+              <label for="delivery-node">固定交付来源</label>
+              <select id="delivery-node" disabled></select>
+              <p class="small" id="delivery-node-note"></p>
+              <div class="toolbar">
+                <button id="delivery-download" disabled>下载完整工程</button>
+                <span id="delivery-file-note" class="small" role="status">运行后显示工程清单。</span>
+              </div>
+              <details class="delivery-details">
+                <summary>查看完整工程文件、来源与版本</summary>
+                <ul id="delivery-files" class="delivery-list"></ul>
+                <dl class="delivery-hashes">
+                  <dt>文件清单 SHA-256</dt><dd id="delivery-manifest-hash">—</dd>
+                  <dt>实际下载字节 SHA-256</dt><dd id="delivery-download-hash">—</dd>
+                </dl>
+              </details>
+              <details class="delivery-details">
+                <summary>查看「下载当前节点」实际来源和文件清单</summary>
+                <p class="small" id="delivery-current-source"></p>
+                <ul id="delivery-current-files" class="delivery-list"></ul>
+              </details>
+              <details class="delivery-details" id="delivery-acceptance-form">
+                <summary>手工记录实际验收结果（本机浏览器保存）</summary>
+                <label for="accept-status">用户提供的验收状态</label>
+                <select id="accept-status" disabled>
+                  <option value="unverified">未验证</option>
+                  <option value="partial">部分验证</option>
+                  <option value="failed">失败</option>
+                  <option value="error">验收环境/执行异常</option>
+                  <option value="passed">通过</option>
+                </select>
+                <label for="accept-method">验证方式</label>
+                <select id="accept-method" disabled>
+                  <option value="command">执行命令 / 外部测试程序</option>
+                  <option value="manual">人工操作 / 文档验收</option>
+                </select>
+                <label for="accept-command">独立执行命令或操作说明</label>
+                <textarea id="accept-command" rows="2" maxlength="2000" disabled placeholder="例如 python -m unittest discover -v"></textarea>
+                <div class="delivery-inputs">
+                  <label>实际退出码<input id="accept-exit" type="number" step="1" disabled /></label>
+                  <label>通过项数<input id="accept-passed" type="number" min="0" step="1" value="0" disabled /></label>
+                  <label>失败项数<input id="accept-failed" type="number" min="0" step="1" value="0" disabled /></label>
+                  <label>未验证项数<input id="accept-unverified" type="number" min="0" step="1" value="0" disabled /></label>
+                </div>
+                <p class="small">实际执行命令请记录退出码；人工操作没有进程退出码时留空，不要虚构。验收仅保存于当前浏览器同地址和端口，最近100条；请导出实验报告留档。</p>
+                <label for="accept-notes">实际日志及未验证项（不要输入密钥）</label>
+                <textarea id="accept-notes" rows="3" maxlength="12000" disabled></textarea>
+                <div class="actions"><button id="accept-save" disabled>保存用户验收记录</button></div>
+                <p class="small" id="accept-note" role="status"></p>
+              </details>
+            </section>
             <div id="log" aria-live="polite">执行日志 / 尚无事件</div>
           </div>
         </section>

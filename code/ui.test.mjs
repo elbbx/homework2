@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import * as nodeEditor from './node-editor.mjs';
 import * as artifacts from './artifacts.mjs';
+import * as deliveryUI from './delivery-ui.mjs';
 import * as viewState from './view-state.mjs';
 import * as customTools from './custom-config.mjs';
 import * as canvasTools from './graph-canvas.mjs';
@@ -137,6 +138,8 @@ async function page(histories = [], settings = {}) {
     __load: async (path) =>
       path.includes('preset-catalog')
         ? presetCatalog
+        : path.includes('delivery-ui')
+        ? deliveryUI
         : path.includes('node-editor')
         ? nodeEditor
         : path.includes('artifacts')

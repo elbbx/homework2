@@ -39,6 +39,7 @@ const { renderGraphCanvas } = canvasTools;
 const { drawNodeEditor } = await import('./node-editor.mjs');
 const { codeExport, zipFiles, needsCodeArchive, versions, report, currentOutputs, changes, executionTimeline } =
   await import('./artifacts.mjs');
+const { createDeliveryPanel } = await import('./delivery-ui.mjs');
 const $ = (id) => document.getElementById(id);
 const names = {
   requirements: '需求分析',
@@ -278,6 +279,7 @@ function invalidDraft(e) {
   $('text').textContent = '等待有效的工作流配置。';
   $('metrics').textContent = '';
   for (const id of ['export', 'report', 'download', 'copy', 'rerun']) $(id).disabled = true;
+  deliveryPanel.render({ state, config:state.config, tab, running, invalid:true });
 }
 function changed(message, field) {
   editDraft();
@@ -773,14 +775,15 @@ function show() {
   const { files, omitted } = running ? { files: [], omitted: [] } : codeExport(state, tab);
   $('download').disabled = !files.length && !omitted.length;
   $('download').textContent = files.length
-    ? (needsCodeArchive(files) ? '下载代码 ZIP（' + files.length + '）' : '下载代码块') +
+    ? (needsCodeArchive(files) ? '下载当前节点 ZIP（' + files.length + '）' : '下载当前节点') +
       (omitted.length ? ' · 遗漏 ' + omitted.length : '')
-    : omitted.length ? '查看下载遗漏（' + omitted.length + '）' : '下载代码块';
+    : omitted.length ? '查看当前下载遗漏（' + omitted.length + '）' : '下载当前节点';
   $('download').title = omitted.length
     ? '以下文件未导出：' + omitted.map(({ label, reason }) => label + '：' + reason).join('；')
     : '';
   syncActions();
   renderGraph();
+  deliveryPanel.render({ state, config, tab, running });
 }
 
 function log(text) {
@@ -1358,12 +1361,10 @@ $('stop').onclick = async () => {
 };
 $('export').onclick = () =>
   download(JSON.stringify(state, null, 2), 'workflow-result.json', 'application/json');
-$('report').onclick = () =>
-  download(
-    report(state, nodeIds(activeConfig()), names, $('metrics').textContent),
-    '实验报告.md',
-    'text/markdown'
-  );
+$('report').onclick = async () => {
+  const baseReport = report(state, nodeIds(activeConfig()), names, $('metrics').textContent);
+  download(baseReport + '\n' + await deliveryPanel.reportSection(), '实验报告.md', 'text/markdown');
+};
 function selectedOutput() {
   return tab === '@state' ? JSON.stringify(state, null, 2) : state.outputs?.[tab] || '';
 }
@@ -1384,6 +1385,9 @@ $('download').onclick = () => {
   else if (files.length) download(files[0].content, files[0].name, 'text/plain');
   if (files.length) log('已请求下载 ' + files.length + ' 个文件，请检查文件名后独立验收。');
 };
+
+const deliveryPanel = createDeliveryPanel({ $, make, Option,
+  storage:{ getItem:key=>localStorage.getItem(key), setItem:(key,value)=>localStorage.setItem(key,value) }, download, log });
 
 (async () => {
   populatePresetPicker();
