@@ -79,9 +79,27 @@ const extensions = {
   c: 'c',
   go: 'go',
   rust: 'rs',
-  markdown: 'md',
-  md: 'md',
 };
+const namedExtensions = {
+  markdown: ['md', 'markdown'],
+  md: ['md', 'markdown'],
+  ini: ['ini', 'cfg', 'conf'],
+  toml: ['toml'],
+  yaml: ['yaml', 'yml'],
+  yml: ['yaml', 'yml'],
+  csv: ['csv'],
+  tsv: ['tsv'],
+  xml: ['xml'],
+  cfg: ['cfg', 'conf', 'ini'],
+  conf: ['conf', 'cfg', 'ini'],
+  properties: ['properties'],
+};
+const textLanguages = new Set(['', 'text', 'txt', 'plain', 'plaintext']);
+const textExtensions = new Set([
+  ...Object.values(extensions),
+  ...Object.values(namedExtensions).flat(),
+  'txt', 'log',
+]);
 const encoder = new TextEncoder();
 const segmentChars = /^[\p{L}\p{N}_-][\p{L}\p{M}\p{N} ._-]*$/u;
 const deviceName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -95,18 +113,45 @@ function portablePath(path) {
   );
 }
 
-function sourcePath(label, extension, fromFence) {
-  // Validate the whole candidate, not just a matching basename at the end.
-  const labelPrefix = /^(?:file(?:name)?|path|文件(?:名|路径)?|路径)\s*[:：=]\s*/iu;
-  const cleaned = label.trim().replace(/^[#*\s]+|[\s*：:]+$/gu, '');
+const labelPrefix = /^(?:file(?:name)?|path|文件(?:名|路径)?|路径)\s*[:：=]\s*/iu;
+const cleanLabel = (label) => label.trim().replace(/^[#*\s]+|[\s*：:]+$/gu, '');
+function labelPath(label, fromFence, allowProse) {
+  // Validate the whole candidate, not a matching suffix from an invalid path.
+  const cleaned = cleanLabel(label);
   const text = cleaned.replace(labelPrefix, '');
-  const quoted = text.match(/(?:^|[\s*=:：])(?:`([^`]+)`|"([^"]+)"|'([^']+)')$/u);
+  const quoted = text.match(/(?:^|[\s*=:：])(?:\x60([^\x60]+)\x60|"([^"]+)"|'([^']+)')$/u);
   const words = text.split(/\s+/u);
+  const explicit = fromFence || labelPrefix.test(cleaned) || text === words[0];
   const raw = quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ??
-    (fromFence || labelPrefix.test(cleaned) || /[\\/]/.test(words[0]) ? text : words.at(-1));
+    (explicit || /[\\/]/.test(words[0]) ? text : allowProse ? words.at(-1) : '');
   const path = raw.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').normalize('NFC');
-  return portablePath(path) && path.toLowerCase().endsWith('.' + extension) ? path : null;
+  return portablePath(path) && /\.[\p{L}\p{N}]+$/u.test(path) ? path : null;
 }
+
+const fileExtension = (path) => path?.split('/').at(-1).split('.').at(-1).toLowerCase();
+
+// Scan whole fenced blocks, including unknown and incomplete ones. A shorter
+// nested fence (e.g. a Bash example in a README) can never become a file.
+function* fencedBlocks(text) {
+  let open;
+  for (const line of text.matchAll(/^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/gm)) {
+    const [raw, marker, info] = line;
+    if (!open) {
+      const preceding = text.slice(0, line.index).trimEnd();
+      const previous = preceding.slice(preceding.lastIndexOf('\n') + 1);
+      open = { marker, info: info.trim(), start: line.index + raw.length, previous };
+    } else if (
+      marker[0] === open.marker[0] &&
+      marker.length >= open.marker.length &&
+      /^[ \t]*$/.test(info)
+    ) {
+      yield { ...open, content: text.slice(open.start, line.index), complete: true };
+      open = undefined;
+    }
+  }
+  if (open) yield { ...open, complete: false };
+}
+
 
 function pathRegistry() {
   const files = new Set(), dirs = new Set();
@@ -129,7 +174,7 @@ export function needsCodeArchive(files) {
   return files.length > 1 || (files.length === 1 && files[0].name.includes('/'));
 }
 
-export function codeFiles(s, tab) {
+export function codeExport(s, tab) {
   const outputs = currentOutputs(s);
   const reviews = new Set(
     s.config?.kind === 'custom'
@@ -138,30 +183,56 @@ export function codeFiles(s, tab) {
   );
   const ids = [...new Set([tab, 'code', ...Object.keys(outputs).reverse()])];
   for (const id of ids) {
-    if (!outputs[id] || reviews.has(id)) continue;
-    const reserve = pathRegistry(),
-      files = [];
-    for (const match of outputs[id].matchAll(/^```([\w+-]+)([^\n]*)\n([\s\S]*?)^```[ \t]*\r?$/gm)) {
-      const lang = match[1].toLowerCase();
-      if (!Object.hasOwn(extensions, lang)) continue;
-      const ext = extensions[lang];
-      const preceding = outputs[id].slice(0, match.index).trimEnd();
-      const label = match[2].trim() || preceding.slice(preceding.lastIndexOf('\n') + 1);
-      let name = sourcePath(label, ext, !!match[2].trim());
-      // A named Markdown document belongs to the project; narrative fences do not.
-      if (ext === 'md' && !name) continue;
+    if (typeof outputs[id] !== 'string' || !outputs[id] || reviews.has(id)) continue;
+    const reserve = pathRegistry(), files = [], omitted = [];
+    const omit = (label, reason) => omitted.push({ label: label.slice(0, 180), reason });
+    for (const block of fencedBlocks(outputs[id])) {
+      const [, tag = '', fileLabel = ''] = /^([\w+-]+)(?:\s+(.*))?$/.exec(block.info) || [];
+      const lang = tag.toLowerCase();
+      const codeExtension = Object.hasOwn(extensions, lang) ? extensions[lang] : undefined;
+      const labelled = Object.hasOwn(namedExtensions, lang) ? namedExtensions[lang] : undefined;
+      const fromFence = Boolean(fileLabel.trim());
+      const label = fileLabel.trim() || block.previous;
+      const candidate = labelPath(label, fromFence, Boolean(codeExtension));
+      const ext = fileExtension(candidate);
+      const diagnosticLabel = candidate || (fromFence ? fileLabel.trim() : '');
+      if (!block.complete) {
+        if (diagnosticLabel || codeExtension) omit(diagnosticLabel || lang, '代码围栏未闭合');
+        continue;
+      }
+      if (!codeExtension) {
+        const supported = labelled ? labelled.includes(ext) : textLanguages.has(lang) && textExtensions.has(ext);
+        // Non-code project files are only exported when explicitly named. An
+        // unknown named format must be visible in the download diagnostics.
+        if (!candidate || !supported) {
+          if (diagnosticLabel) omit(diagnosticLabel, candidate ? '不支持的文件格式或语言' : '文件名无效');
+          continue;
+        }
+        if (!reserve(candidate)) {
+          omit(candidate, '完整路径重复或文件与目录冲突');
+          continue;
+        }
+        files.push({ name: candidate, content: block.content });
+        continue;
+      }
+      let name = ext === codeExtension ? candidate : null;
       if (!name || !reserve(name)) {
         let n = files.length + 1;
         do {
-          name = 'generated-' + n++ + '.' + ext;
+          name = 'generated-' + n++ + '.' + codeExtension;
         } while (!reserve(name));
       }
-      files.push({ name, content: match[3] });
+      files.push({ name, content: block.content });
     }
-    if (files.length) return files;
+    if (files.length || omitted.length) return { files, omitted };
   }
-  return [];
+  return { files: [], omitted: [] };
 }
+
+export function codeFiles(s, tab) {
+  return codeExport(s, tab).files;
+}
+
 
 export function report(s, ids, names, metrics) {
   const out = currentOutputs(s),

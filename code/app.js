@@ -28,7 +28,7 @@ try {
 }
 const { renderGraphCanvas } = canvasTools;
 const { drawNodeEditor } = await import('./node-editor.mjs');
-const { codeFiles, zipFiles, needsCodeArchive, versions, report, currentOutputs, changes, executionTimeline } =
+const { codeExport, zipFiles, needsCodeArchive, versions, report, currentOutputs, changes, executionTimeline } =
   await import('./artifacts.mjs');
 const $ = (id) => document.getElementById(id);
 const names = {
@@ -696,9 +696,15 @@ function show() {
     (state.demo ? ' · 离线示例' : '');
   $('export').disabled = $('report').disabled = running || !activeRun();
   $('copy').disabled = !selectedOutput();
-  const files = running ? [] : codeFiles(state, tab);
-  $('download').disabled = !files.length;
-  $('download').textContent = needsCodeArchive(files) ? '下载代码 ZIP（' + files.length + '）' : '下载代码块';
+  const { files, omitted } = running ? { files: [], omitted: [] } : codeExport(state, tab);
+  $('download').disabled = !files.length && !omitted.length;
+  $('download').textContent = files.length
+    ? (needsCodeArchive(files) ? '下载代码 ZIP（' + files.length + '）' : '下载代码块') +
+      (omitted.length ? ' · 遗漏 ' + omitted.length : '')
+    : omitted.length ? '查看下载遗漏（' + omitted.length + '）' : '下载代码块';
+  $('download').title = omitted.length
+    ? '以下文件未导出：' + omitted.map(({ label, reason }) => label + '：' + reason).join('；')
+    : '';
   syncActions();
   renderGraph();
 }
@@ -1126,10 +1132,13 @@ $('copy').onclick = async () => {
   }
 };
 $('download').onclick = () => {
-  const files = codeFiles(state, tab);
+  const { files, omitted } = codeExport(state, tab);
+  if (omitted.length)
+    log('下载遗漏 ' + omitted.length + ' 项（请手动检查并补齐）：' +
+      omitted.map(({ label, reason }) => label + '：' + reason).join('；'));
   if (needsCodeArchive(files)) download(zipFiles(files), 'workflow-code.zip', 'application/zip');
   else if (files.length) download(files[0].content, files[0].name, 'text/plain');
-  log('已请求下载 ' + files.length + ' 个代码文件，请检查文件名后独立验收。');
+  if (files.length) log('已请求下载 ' + files.length + ' 个文件，请检查文件名后独立验收。');
 };
 
 (async () => {
