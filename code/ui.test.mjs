@@ -53,7 +53,7 @@ class Element {
     return this.onclick?.();
   }
 }
-async function page(histories = []) {
+async function page(histories = [], settings = {}) {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8'),
     source = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   const ids = new Map();
@@ -84,7 +84,8 @@ async function page(histories = []) {
         apiVersion: 3,
         workflow: defaultWorkflowConfig,
         provider: 'qwen',
-        providers: publicProviders({}),
+        providers: publicProviders(settings.env || {}),
+        busy: !!settings.busy,
       });
     if (url === '/api/history?summary=1') return Response.json(histories);
     if (url.startsWith('/api/history/')) {
@@ -114,7 +115,8 @@ async function page(histories = []) {
     console,
     URL,
     Blob,
-    setTimeout,
+    setTimeout: settings.manualTimers ? (() => { settings.scheduled = (settings.scheduled || 0) + 1; return 1; }) : setTimeout,
+    clearTimeout: settings.manualTimers ? (() => { settings.cleared = (settings.cleared || 0) + 1; }) : clearTimeout,
     Option: class extends Element {
       constructor(text, value) {
         super('option');
@@ -141,7 +143,7 @@ async function page(histories = []) {
   });
   const script = source.replace(/await import\(([^)]+)\)/g, 'await __load($1)');
   const api = await vm.runInContext(
-    '(async()=>{' + script + '\nreturn {readConfig,run,getState:()=>state};})()',
+    '(async()=>{' + script + '\nreturn {readConfig,run,getState:()=>state,refresh:typeof refreshObservedRun==="function"?refreshObservedRun:undefined};})()',
     context
   );
   await new Promise(setImmediate);
@@ -493,4 +495,76 @@ test('无效的内置轮数和原始提示词可原样返回，恢复合法后�
   get('return-draft').click();
   assert.equal(get('prompt-code').value, '  未裁剪的合法草稿  ');
   assert.equal(get('run').disabled, false);
+});
+
+
+test('UX U01: 历史节点展示实际固定模型及原设置，未知不冒认今天默认，编辑副本才跟新默认', async () => {
+  const plan = customTools.customTemplate();
+  plan.nodes[1].provider = 'deepseek';
+  plan.nodes[2].provider = 'anthropic';
+  const first = await workflow({ task:'历史模型',config:plan,call:async(a)=>a.id });
+  const h = { ...first, provider:'qwen',model:'primary-old',demo:false,
+    executionModels:{requirements:{provider:'qwen',model:'primary-old'},design:{provider:'deepseek',model:'deepseek-chat'}} };
+  const p=await page([h],{env:{DEEPSEEK_MODEL:'deepseek-flash',ANTHROPIC_MODEL:'new-claude'}});
+  const get=(id)=>p.ids.get(id);
+  get('history').value=h.id;await get('history').onchange();
+  const card=(id)=>get('custom-nodes').children.find(c=>c.dataset.id===id);
+  const field=(id)=>card(id).querySelectorAll('input').find(e=>e.dataset.modelField);
+  const hint=(id)=>card(id).querySelectorAll('p').find(e=>e.dataset.modelSummary);
+  assert.ok(field('design'), '模型字段必须标识');
+  assert.match(hint('design').textContent,/deepseek-chat/);
+  assert.match(hint('design').textContent,/跟随/);
+  assert.doesNotMatch(hint('design').textContent,/deepseek-flash/);
+  assert.match(hint('code').textContent,/未知|未记录/);
+  assert.doesNotMatch(hint('code').textContent,/new-claude/);
+  assert.equal(field('design').readOnly,true);
+  get('edit-copy').click();
+  assert.equal(field('design').readOnly,false);
+  assert.equal(field('design').placeholder,'deepseek-flash');
+});
+test('UX U02: 远端单活忙时只观察，终态刷新后可恢复，浏览与返回无效草稿不受影响', async () => {
+  const source=await workflow({task:'远端任务',call:async(a)=>{if(a.id==='design')throw Error('临时');return a.id}});
+  const h={...source,provider:'qwen',model:'old',demo:true,status:'running'};
+  const histories=[h], opts={busy:true,manualTimers:true};
+  const p=await page(histories,opts),get=(id)=>p.ids.get(id);
+  assert.equal(get('run').disabled,true,'服务端忙应阻止新运行');
+  assert.equal(get('stop').disabled,true);
+  get('task').value='不应覆盖';
+  get('workflow-kind').value='custom';get('workflow-kind').onchange();
+  const name=get('custom-nodes').querySelectorAll('input')[1];name.value='';name.oninput();
+  get('history').value=h.id;await get('history').onchange();
+  assert.equal(p.api.getState().status,'running');
+  assert.equal(get('resume').disabled,true);
+  histories[0]={...h,status:'cancelled',error:'另页停止'};
+  opts.busy=false;
+  await p.api.refresh();
+  assert.equal(p.api.getState().status,'cancelled');
+  assert.equal(get('resume').disabled,false);
+  assert.ok(opts.cleared,'终态必须停止观察轮询');
+  get('return-draft').click();
+  assert.equal(get('task').value,'不应覆盖');
+  assert.equal(get('run').disabled,true);
+  assert.equal(get('workflow-kind').value,'custom');
+  assert.equal(get('custom-nodes').querySelectorAll('input')[1].value,'');
+});
+test('UX U03: 真实模式明确关闭演示强制拒绝，保留独立离线偏好并使用有效配置',async()=>{
+  const p=await page(),get=id=>p.ids.get(id),customForce=()=>get('custom-nodes').querySelectorAll('input')[0];
+  get('dual-config').click();
+  assert.equal(customForce().checked,false,'真实模式不可显示强制首拒勾选');
+  assert.equal(customForce().disabled,true);
+  assert.equal(p.api.readConfig().forceRevisionDemo,false);
+  get('demo').checked=true;get('demo').onchange();
+  assert.equal(customForce().checked,true);
+  get('demo').checked=false;get('demo').onchange();
+  assert.equal(customForce().checked,false);
+  assert.equal(p.api.readConfig().forceRevisionDemo,false);
+  get('demo').checked=true;get('demo').onchange();
+  assert.equal(customForce().checked,true);
+  get('workflow-kind').value='preset';get('workflow-kind').onchange();
+  get('force-revision').checked=true;get('force-revision').onchange();
+  get('demo').checked=false;get('demo').onchange();
+  assert.equal(get('force-revision').checked,false);
+  assert.equal(p.api.readConfig().forceRevisionDemo,false);
+  get('demo').checked=true;get('demo').onchange();
+  assert.equal(get('force-revision').checked,true);
 });

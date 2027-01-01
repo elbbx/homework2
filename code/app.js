@@ -75,6 +75,8 @@ const storageKey = 'se-flow-workflow-config-v1';
 let state = { outputs: {}, messages: [], events: [] },
   tab = 'requirements',
   running = false,
+  remoteBusy = false,
+  checkingBusy = false,
   histories = [],
   liveStatuses = {},
   usageEvents = {},
@@ -85,6 +87,7 @@ let providerSettings = {},
 const extraKeys = new Map();
 const providerLabel = (id) => providerSettings[id]?.name || id || '千问';
 let customDraft = customTemplate();
+let presetDemoPreference = false;
 function bindNodeNames(config) {
   for (const k of Object.keys(names)) delete names[k];
   Object.assign(names, baseNames);
@@ -124,13 +127,17 @@ function cleanConfig(value) {
     agentPrompts: prompts,
   };
 }
-function readConfig() {
-  if ($('workflow-kind').value === 'custom') return cleanConfig(customDraft);
+function readConfig({ keepOfflinePreference = false } = {}) {
+  if ($('workflow-kind').value === 'custom') {
+    const c = cleanConfig(customDraft);
+    if (!keepOfflinePreference && !$('demo').checked) c.forceRevisionDemo = false;
+    return c;
+  }
   return cleanConfig({
     parallelPlanning: $('parallel-planning').checked,
     reviewEnabled: $('review-enabled').checked,
     maxRounds: Number($('max-rounds').value),
-    forceRevisionDemo: $('force-revision').checked,
+    forceRevisionDemo: $('demo').checked ? $('force-revision').checked : keepOfflinePreference && presetDemoPreference,
     agentPrompts: {
       requirements: $('prompt-requirements').value,
       design: $('prompt-design').value,
@@ -154,29 +161,84 @@ function resetUndo() {
   lastField = null;
   lastDraft = structuredClone(customDraft);
 }
+// History describes the pinned execution identity, not today's provider preset.
+// Keep raw node settings intact so 'edit as new' follows the current default.
+function syncNodeModels() {
+  if (!isCustom()) return;
+  for (const card of $('custom-nodes').children) {
+    const n = customDraft.nodes.find((x) => x.id === card.dataset?.id);
+    if (!n) continue;
+    const input = [...card.querySelectorAll('input')].find((x) => x.dataset.modelField);
+    const select = [...card.querySelectorAll('select')].find((x) => x.dataset.modelProvider);
+    const note = [...card.querySelectorAll('p')].find((x) => x.dataset.modelSummary);
+    if (!input || !select || !note) continue;
+    const historical = activeRun();
+    const primary = historical ? state.provider || 'qwen' : $('provider').value;
+    const p = n.provider || primary;
+    input.readOnly = historical;
+    select.disabled = running || historical;
+    if (!historical) {
+      input.placeholder = p === primary ? '跟随全局模型' : providerSettings[p]?.model || '输入模型 ID';
+      note.textContent = '';
+      note.hidden = true;
+      continue;
+    }
+    const pin = state.executionModels?.[n.id];
+    const validPin = pin?.provider === p && typeof pin.model === 'string' && pin.model.trim() &&
+      (!n.model || n.model === pin.model);
+    // Older runs without pin metadata can still inherit an explicit node or
+    // recorded global model; a cross-provider implicit default is unknowable.
+    const pinnedModel = pin ? (validPin ? pin.model : '') :
+      n.model || (p === primary ? state.model : '') || '';
+    const source = n.model ? '显式模型 ' + n.model :
+      p === primary ? '跟随全局模型' : '跟随该服务商默认';
+    input.placeholder = pinnedModel || '历史模型未知';
+    note.hidden = false;
+    note.textContent = '原设置：' + (n.provider ? providerLabel(p) : '跟随全局服务商') +
+      ' / ' + source + '；' + (state.demo ? '离线演示未调用模型；记录模型：' :
+      pin && validPin ? '记录的执行模型：' : '历史执行模型：') +
+      providerLabel(p) + ' / ' + (pinnedModel || '未知（原记录未确认）') +
+      '。编辑为新流程后可更换。';
+  }
+}
 function syncActions() {
+  const unavailable = running || remoteBusy || checkingBusy;
   $('undo').disabled = running || !isCustom() || !undo.length;
   $('redo').disabled = running || !isCustom() || !redo.length;
   $('edit-copy').disabled = running || !activeRun();
   $('return-draft').disabled = running || !beforeHistory;
   $('resume').disabled =
-    running ||
+    unavailable ||
     !backendCompatible ||
     state.retryable === false ||
     !['failed', 'cancelled', 'interrupted'].includes(state.status);
-  $('run').disabled = running || !backendCompatible || draftInvalid;
+  $('run').disabled = unavailable || !backendCompatible || draftInvalid;
   $('add-node').disabled = running || customDraft.nodes.length >= 12;
   $('node-picker').disabled = running;
   $('rerun').disabled =
-    running ||
+    unavailable ||
     !backendCompatible ||
     !state.config ||
     state.status !== 'completed' ||
     !state.outputs?.[tab];
   if (isCustom()) {
     const demo = $('custom-nodes').querySelectorAll('input')[0];
-    if (demo) demo.disabled = running || !$('demo').checked;
+    if (demo) {
+      demo.disabled = running || !$('demo').checked;
+      demo.checked = $('demo').checked && !!customDraft.forceRevisionDemo;
+    }
   }
+  syncNodeModels();
+  $('run-lifecycle').textContent = running
+    ? '当前页正在执行。关闭或刷新运行页会中止，请从历史检查点恢复。'
+    : remoteBusy
+      ? observerFailures >= 5
+        ? '暂时无法确认其他页面的运行状态。回到本页后会重新核对。'
+        : '另一页面或客户端正在执行。当前可编辑草稿或观察历史，暂不能启动、恢复或停止别页任务。'
+      : checkingBusy
+        ? '正在确认服务空闲状态…'
+        : '本机同时运行一个流程。关闭或刷新运行页会中止，可从历史检查点恢复。';
+  scheduleObserver();
 }
 function editDraft(force = false) {
   if (running || (!activeRun() && !force)) return;
@@ -192,7 +254,7 @@ function editDraft(force = false) {
 }
 function stash() {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(readConfig()));
+    localStorage.setItem(storageKey, JSON.stringify(readConfig({ keepOfflinePreference: true })));
     return true;
   } catch {
     return false;
@@ -270,7 +332,8 @@ function writeConfig(value) {
     $('parallel-planning').checked = c.parallelPlanning;
     $('review-enabled').checked = c.reviewEnabled;
     $('max-rounds').value = c.maxRounds;
-    $('force-revision').checked = c.forceRevisionDemo;
+    presetDemoPreference = c.forceRevisionDemo;
+    $('force-revision').checked = $('demo').checked && presetDemoPreference;
     for (const role of ['requirements', 'design', 'code'])
       $('prompt-' + role).value = c.agentPrompts[role] || '';
   }
@@ -303,6 +366,7 @@ function syncMode() {
   $('available-models').disabled = running;
   syncExtraKeys();
   $('force-revision').disabled = running || !$('demo').checked || !$('review-enabled').checked;
+  $('force-revision').checked = $('demo').checked && presetDemoPreference;
   $('max-rounds').disabled = running || !$('review-enabled').checked;
   syncActions();
   if ($('demo').checked) {
@@ -730,10 +794,11 @@ function download(content, name, type) {
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
 }
-async function history() {
+async function history({ selectCurrent = false } = {}) {
   const response = await fetch('/api/history?summary=1');
   if (!response.ok) throw Error('读取历史失败');
   histories = await response.json();
+  const selected = selectCurrent ? state.id || '' : $('history').value;
   $('history').replaceChildren(new Option('选择最近运行记录…', ''));
   for (const h of histories)
     $('history').add(
@@ -742,6 +807,92 @@ async function history() {
         h.id
       )
     );
+  $('history').value = histories.some((h) => h.id === selected) ? selected : '';
+}
+let observerTimer, observerRequest, observerFailures = 0, missingObservedId;
+const observesRun = () => !running && observerFailures < 5 &&
+  (remoteBusy || (state.status === 'running' && state.id !== missingObservedId));
+function scheduleObserver() {
+  if (!observesRun()) {
+    if (observerTimer !== undefined) clearTimeout(observerTimer);
+    observerTimer = undefined;
+    return;
+  }
+  if (observerTimer === undefined && !observerRequest) {
+    observerTimer = setTimeout(() => {
+      observerTimer = undefined;
+      observeRun();
+    }, 2000);
+  }
+}
+function historyStatus(h) {
+  $('status').textContent = '历史记录 · ' + h.status + (h.error ? ' · ' + h.error : '');
+  $('status').dataset.kind = h.status === 'failed' ? 'error' : '';
+  $('log').textContent = '';
+  for (const e of h.events || [])
+    log((names[e.agent] || e.agent || '工作流') + ' ' + e.type + (e.error ? ' · ' + e.error : ''));
+}
+async function refreshObservedRun() {
+  if (!backendCompatible || running) return;
+  if (observerRequest) return observerRequest;
+  observerRequest = (async () => {
+    try {
+      const priorBusy = remoteBusy;
+      const target = state.status === 'running' && activeRun() ? state : null;
+      const response = await fetch('/api/config');
+      if (!response.ok) throw Error('无法确认服务运行状态');
+      const info = await response.json();
+      if (running) return;
+      remoteBusy = !!info.busy;
+      if (target && state === target) {
+        const detail = await fetch('/api/history/' + encodeURIComponent(target.id));
+        if (detail.ok) {
+          const next = await detail.json();
+          // Do not overwrite a separately edited draft or another selected run.
+          if (!running && state === target) {
+            state = next;
+            state.outputs = currentOutputs(next);
+            liveStatuses = {};
+            usageEvents = {};
+            historyStatus(next);
+            show();
+          }
+        } else if (detail.status === 404 && !remoteBusy && state === target) {
+          missingObservedId = target.id;
+          $('status').textContent = '历史记录已不可用，请刷新历史列表';
+        } else if (!detail.ok) throw Error('无法刷新活跃历史记录');
+      }
+      if (!running && (remoteBusy || priorBusy || target)) await history();
+      observerFailures = 0;
+    } catch (e) {
+      observerFailures++;
+      throw e;
+    } finally {
+      observerRequest = undefined;
+      syncActions();
+    }
+  })();
+  return observerRequest;
+}
+function observeRun() {
+  // Background observation is best-effort; explicit preflight reports errors.
+  refreshObservedRun().catch(() => {});
+}
+// Same-origin pages notify each other. A fresh config read is authoritative;
+// polling is limited to active busy/observed runs and stops at terminal status.
+let runChannel;
+if (typeof window !== 'undefined') {
+  if (typeof BroadcastChannel !== 'undefined') {
+    runChannel = new BroadcastChannel('se-flow-run-lifecycle');
+    runChannel.onmessage = observeRun;
+  }
+  window.addEventListener('focus', observeRun);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) observeRun();
+  });
+}
+function announceRunChange() {
+  runChannel?.postMessage('changed');
 }
 function appendEvent(event) {
   if (event.state) {
@@ -844,6 +995,24 @@ async function run(resume = false, rerunNode) {
     alert('请先输入需求');
     return;
   }
+  if (checkingBusy) return;
+  const expectedRun = resume || rerunNode ? state.id : null;
+  checkingBusy = true;
+  syncActions();
+  try {
+    await refreshObservedRun();
+  } catch (e) {
+    log(e.message);
+    return;
+  } finally {
+    checkingBusy = false;
+    syncActions();
+  }
+  if (remoteBusy) {
+    log('已有流程正在运行，请等待完成后再执行。');
+    return;
+  }
+  if (expectedRun && state.id !== expectedRun) return;
   let config;
   try {
     config = readConfig();
@@ -852,6 +1021,7 @@ async function run(resume = false, rerunNode) {
     return;
   }
   if (!$('demo').checked) config.forceRevisionDemo = false;
+  else if (!isCustom()) presetDemoPreference = config.forceRevisionDemo;
   if (resume && state.retryable === false) return;
   if (
     rerunNode &&
@@ -902,7 +1072,11 @@ async function run(resume = false, rerunNode) {
         workflow: config,
       }),
     });
-    if (!response.ok) throw Error((await response.json()).error);
+    if (!response.ok) {
+      if (response.status === 409) remoteBusy = true;
+      throw Error((await response.json()).error);
+    }
+    announceRunChange();
     const reader = response.body.getReader(),
       decoder = new TextDecoder();
     let pending = '',
@@ -930,10 +1104,11 @@ async function run(resume = false, rerunNode) {
       if (liveStatuses[id] === 'running') liveStatuses[id] = 'interrupted';
   } finally {
     lock(false);
+    announceRunChange();
     if (isCustom()) renderCustomEditor();
     show();
     try {
-      await history();
+      await history({ selectCurrent: true });
     } catch (e) {
       log(e.message);
     }
@@ -999,12 +1174,15 @@ for (const id of ['task', 'model'])
     }
   };
 for (const id of ['parallel-planning', 'review-enabled', 'max-rounds', 'force-revision'])
-  $(id).onchange = () => changed('编排已修改');
+  $(id).onchange = () => {
+    if (id === 'force-revision' && $('demo').checked) presetDemoPreference = $('force-revision').checked;
+    changed('编排已修改');
+  };
 for (const role of ['requirements', 'design', 'code'])
   $('prompt-' + role).oninput = () => changed('已更新提示词');
 $('save-config').onclick = () => {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(readConfig()));
+    localStorage.setItem(storageKey, JSON.stringify(readConfig({ keepOfflinePreference: true })));
     configMessage('编排已保存到本机浏览器，不包含 API Key。');
   } catch (e) {
     configMessage('保存失败 · ' + e.message, true);
@@ -1012,7 +1190,7 @@ $('save-config').onclick = () => {
 };
 $('export-config').onclick = () => {
   try {
-    download(JSON.stringify(readConfig(), null, 2), 'workflow-config.json', 'application/json');
+    download(JSON.stringify(readConfig({ keepOfflinePreference: true }), null, 2), 'workflow-config.json', 'application/json');
   } catch (e) {
     configMessage(e.message, true);
   }
@@ -1067,7 +1245,7 @@ function snapshotDraft() {
     model: $('model').value,
     fields: Object.fromEntries(draftFields.map((id) => [id, $(id).value])),
     checks: Object.fromEntries(draftChecks.map((id) => [id, $(id).checked])),
-    customDraft, selectedNode, tab, viewportState, undo, redo, lastDraft,
+    customDraft, selectedNode, tab, viewportState, undo, redo, lastDraft, presetDemoPreference,
   });
 }
 $('return-draft').onclick = () => {
@@ -1078,6 +1256,7 @@ $('return-draft').onclick = () => {
   for (const id of draftFields) $(id).value = d.fields[id];
   for (const id of draftChecks) $(id).checked = d.checks[id];
   customDraft = d.customDraft;
+  presetDemoPreference = d.presetDemoPreference;
   selectedNode = d.selectedNode;
   Object.assign(viewportState, d.viewportState);
   viewportState.initialized = !!d.viewportState.initialized;
@@ -1119,17 +1298,15 @@ $('history').onchange = async () => {
     );
     if (!activeRun()) beforeHistory = snapshotDraft();
     state = h;
+    missingObservedId = undefined;
+    observerFailures = 0;
     state.outputs = currentOutputs(h);
     liveStatuses = {};
     usageEvents = {};
     tab = h.outputs.code ? 'code' : nodeIds(config)[0];
     fillTask(h);
     writeConfig(config);
-    $('status').textContent = '历史记录 · ' + h.status + (h.error ? ' · ' + h.error : '');
-    $('status').dataset.kind = h.status === 'failed' ? 'error' : '';
-    $('log').textContent = '';
-    for (const e of h.events || [])
-      log((names[e.agent] || e.agent || '工作流') + ' ' + e.type + (e.error ? ' · ' + e.error : ''));
+    historyStatus(h);
     configMessage('已载入本次实际编排。');
     lock(false);
     show();
@@ -1190,6 +1367,7 @@ $('download').onclick = () => {
       const config = await response.json();
       backendCompatible =
         !needsBackendRestart(config) && config.customWorkflow === true && config.apiVersion >= 3;
+      remoteBusy = !!config.busy;
       providerSettings = config.providers || providerSettings;
       populateProviders();
       $('provider').value = config.provider || 'qwen';

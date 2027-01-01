@@ -19,13 +19,13 @@ export function drawNodeEditor({
   const demoLabel = make('label'),
     demoCheck = make('input');
   demoCheck.type = 'checkbox';
-  demoCheck.checked = !!customDraft.forceRevisionDemo;
+  demoCheck.checked = $('demo').checked && !!customDraft.forceRevisionDemo;
   demoCheck.disabled = running || !$('demo').checked;
   demoCheck.onchange = () => {
     customDraft.forceRevisionDemo = demoCheck.checked;
     customChanged();
   };
-  demoLabel.append(demoCheck, document.createTextNode(' 离线首轮审查拒绝，演示返工'));
+  demoLabel.append(demoCheck, document.createTextNode(' 离线首轮审查拒绝，演示返工（真实模式关闭）'));
   box.append(demoLabel);
   for (const n of customDraft.nodes) {
     const card = make('div', undefined, 'custom-card'),
@@ -53,6 +53,7 @@ export function drawNodeEditor({
       input.value = n[key] || '';
       input.maxLength = key === 'prompt' ? 6000 : key === 'model' ? 200 : 80;
       if (key === 'model') {
+        input.dataset.modelField = 'true';
         const provider = n.provider || $('provider').value;
         const info = providerSettings[provider];
         input.placeholder =
@@ -82,6 +83,7 @@ export function drawNodeEditor({
     function choice(label, key, values) {
       const wrap = make('label', label),
         select = make('select');
+      if (key === 'provider') select.dataset.modelProvider = 'true';
       for (const [v, label] of values) select.add(new Option(label, v));
       select.value = n[key] || '';
       select.onchange = () => {
@@ -104,8 +106,10 @@ export function drawNodeEditor({
       ]),
       field('模型名（选填）', 'model')
     );
+    const modelSummary = make('p', '', 'small');
+    modelSummary.dataset.modelSummary = 'true';
     card.append(
-      models,
+      models, modelSummary,
       choice('输入上下文', 'context', [
         ['', '全部上游'],
         ['direct', '只传直接上游'],
