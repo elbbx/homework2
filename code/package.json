@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node --test workflow.test.mjs providers.test.mjs advanced.test.mjs server.test.mjs view-state.test.mjs custom.test.mjs ui.test.mjs regression.test.mjs model-pagination.test.mjs history-models.test.mjs workflow-recovery.test.mjs artifact-paths.test.mjs artifacts-r4.test.mjs review-target.test.mjs preset-fork.test.mjs",
+    "test": "node --test workflow.test.mjs providers.test.mjs advanced.test.mjs server.test.mjs view-state.test.mjs custom.test.mjs ui.test.mjs regression.test.mjs model-pagination.test.mjs history-models.test.mjs workflow-recovery.test.mjs artifact-paths.test.mjs artifacts-r4.test.mjs review-target.test.mjs preset-fork.test.mjs demo-download.test.mjs",
     "test:live": "node --env-file-if-exists=.env live-test.mjs"
   },
   "engines": {
