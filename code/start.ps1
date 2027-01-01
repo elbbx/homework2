@@ -14,11 +14,11 @@ try {
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
         $version = & $candidate --version 2>$null
-        $major = ($version -replace '^v', '').Split('.')[0]
-        if ($LASTEXITCODE -eq 0 -and [int]$major -ge 22) { $nodePath = $candidate; break }
+        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v(\d+\.\d+\.\d+)$') { continue }
+        if ([version]$Matches[1] -ge [version]'22.9.0') { $nodePath = $candidate; break }
     }
     if (-not $nodePath) {
-        throw 'Node.js 22 or newer was not found. Install Node.js LTS from https://nodejs.org/ and run this launcher again.'
+        throw 'Node.js 22.9.0 or newer was not found. Install Node.js LTS from https://nodejs.org/ and run this launcher again.'
     }
     Write-Host "Node.js: $nodePath"
     Write-Host 'Keep this window open while using the website. Press Ctrl+C to stop.'

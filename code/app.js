@@ -28,7 +28,7 @@ try {
 }
 const { renderGraphCanvas } = canvasTools;
 const { drawNodeEditor } = await import('./node-editor.mjs');
-const { codeFiles, zipFiles, versions, report, currentOutputs, changes, executionTimeline } =
+const { codeFiles, zipFiles, needsCodeArchive, versions, report, currentOutputs, changes, executionTimeline } =
   await import('./artifacts.mjs');
 const $ = (id) => document.getElementById(id);
 const names = {
@@ -696,9 +696,9 @@ function show() {
     (state.demo ? ' · 离线示例' : '');
   $('export').disabled = $('report').disabled = running || !activeRun();
   $('copy').disabled = !selectedOutput();
-  const downloads = running ? 0 : codeFiles(state, tab).length;
-  $('download').disabled = !downloads;
-  $('download').textContent = downloads > 1 ? '下载代码 ZIP（' + downloads + '）' : '下载代码块';
+  const files = running ? [] : codeFiles(state, tab);
+  $('download').disabled = !files.length;
+  $('download').textContent = needsCodeArchive(files) ? '下载代码 ZIP（' + files.length + '）' : '下载代码块';
   syncActions();
   renderGraph();
 }
@@ -1127,7 +1127,7 @@ $('copy').onclick = async () => {
 };
 $('download').onclick = () => {
   const files = codeFiles(state, tab);
-  if (files.length > 1) download(zipFiles(files), 'workflow-code.zip', 'application/zip');
+  if (needsCodeArchive(files)) download(zipFiles(files), 'workflow-code.zip', 'application/zip');
   else if (files.length) download(files[0].content, files[0].name, 'text/plain');
   log('已请求下载 ' + files.length + ' 个代码文件，请检查文件名后独立验收。');
 };

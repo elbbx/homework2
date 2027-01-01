@@ -79,7 +79,56 @@ const extensions = {
   c: 'c',
   go: 'go',
   rust: 'rs',
+  markdown: 'md',
+  md: 'md',
 };
+const encoder = new TextEncoder();
+const segmentChars = /^[\p{L}\p{N}_-][\p{L}\p{M}\p{N} ._-]*$/u;
+const deviceName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function portablePath(path) {
+  // All archive paths are relative, '/'-separated portable filenames.
+  if (typeof path !== 'string' || !path || path.length > 4096) return false;
+  return path.split('/').every((part) =>
+    segmentChars.test(part) && !/[. ]$/.test(part) && !deviceName.test(part) &&
+    encoder.encode(part).length <= 255
+  );
+}
+
+function sourcePath(label, extension, fromFence) {
+  // Validate the whole candidate, not just a matching basename at the end.
+  const labelPrefix = /^(?:file(?:name)?|path|文件(?:名|路径)?|路径)\s*[:：=]\s*/iu;
+  const cleaned = label.trim().replace(/^[#*\s]+|[\s*：:]+$/gu, '');
+  const text = cleaned.replace(labelPrefix, '');
+  const quoted = text.match(/(?:^|[\s*=:：])(?:`([^`]+)`|"([^"]+)"|'([^']+)')$/u);
+  const words = text.split(/\s+/u);
+  const raw = quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ??
+    (fromFence || labelPrefix.test(cleaned) || /[\\/]/.test(words[0]) ? text : words.at(-1));
+  const path = raw.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').normalize('NFC');
+  return portablePath(path) && path.toLowerCase().endsWith('.' + extension) ? path : null;
+}
+
+function pathRegistry() {
+  const files = new Set(), dirs = new Set();
+  return (path) => {
+    const key = path.normalize('NFC').toLowerCase();
+    if (files.has(key) || dirs.has(key)) return false;
+    const parents = [];
+    for (let i = key.indexOf('/'); i !== -1; i = key.indexOf('/', i + 1)) {
+      const parent = key.slice(0, i);
+      if (files.has(parent)) return false;
+      parents.push(parent);
+    }
+    files.add(key);
+    for (const parent of parents) dirs.add(parent);
+    return true;
+  };
+}
+
+export function needsCodeArchive(files) {
+  return files.length > 1 || (files.length === 1 && files[0].name.includes('/'));
+}
+
 export function codeFiles(s, tab) {
   const outputs = currentOutputs(s);
   const reviews = new Set(
@@ -90,32 +139,23 @@ export function codeFiles(s, tab) {
   const ids = [...new Set([tab, 'code', ...Object.keys(outputs).reverse()])];
   for (const id of ids) {
     if (!outputs[id] || reviews.has(id)) continue;
-    const names = new Set(),
+    const reserve = pathRegistry(),
       files = [];
     for (const match of outputs[id].matchAll(/^```([\w+-]+)([^\n]*)\n([\s\S]*?)^```[ \t]*\r?$/gm)) {
       const lang = match[1].toLowerCase();
       if (!Object.hasOwn(extensions, lang)) continue;
-      const ext = extensions[lang],
-        prior = outputs[id]
-          .slice(Math.max(0, match.index - 150), match.index)
-          .trimEnd()
-          .split('\n')
-          .at(-1);
-      const candidate = (match[2].trim() || prior).match(
-        /([\p{L}\d_-][\p{L}\d_.-]{0,70}\.\w+)\s*[`*：:]*$/u
-      )?.[1];
-      let name = candidate?.toLowerCase().endsWith('.' + ext) ? candidate : null;
-      if (
-        !name ||
-        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name) ||
-        names.has(name.toLowerCase())
-      ) {
+      const ext = extensions[lang];
+      const preceding = outputs[id].slice(0, match.index).trimEnd();
+      const label = match[2].trim() || preceding.slice(preceding.lastIndexOf('\n') + 1);
+      let name = sourcePath(label, ext, !!match[2].trim());
+      // A named Markdown document belongs to the project; narrative fences do not.
+      if (ext === 'md' && !name) continue;
+      if (!name || !reserve(name)) {
         let n = files.length + 1;
         do {
           name = 'generated-' + n++ + '.' + ext;
-        } while (names.has(name.toLowerCase()));
+        } while (!reserve(name));
       }
-      names.add(name.toLowerCase());
       files.push({ name, content: match[3] });
     }
     if (files.length) return files;
@@ -189,7 +229,7 @@ export function zipFiles(files) {
   const chunks = [],
     directory = [];
   let offset = 0;
-  const encoder = new TextEncoder();
+  const reserve = pathRegistry();
   function record(size, signature) {
     const view = new DataView(new ArrayBuffer(size));
     view.setUint32(0, signature, true);
@@ -198,7 +238,7 @@ export function zipFiles(files) {
   for (const file of files) {
     const name = encoder.encode(file.name),
       data = encoder.encode(file.content);
-    if (!name.length || name.length > 65535 || /[\\/\0]/.test(file.name) || /^\.+$/.test(file.name))
+    if (name.length > 65535 || !portablePath(file.name) || !reserve(file.name))
       throw Error('压缩包文件名无效');
     let crc = 0xffffffff;
     for (const byte of data) {
