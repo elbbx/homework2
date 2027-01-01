@@ -1,3 +1,4 @@
+import { affectedPlan } from './run-metrics.mjs';
 // Fork a completed run. Reuse only valid ancestors and unrelated branches.
 // Keep the original run immutable, including its usage and review history.
 export function forkFromNode(source, target) {
@@ -5,18 +6,7 @@ export function forkFromNode(source, target) {
   const { config } = source;
   if (!config) throw Error('旧记录缺少编排，无法单独重跑');
   const custom = config.kind === 'custom';
-  const graph = custom
-    ? config.nodes
-    : [
-        { id: 'requirements', dependsOn: [] },
-        { id: 'design', dependsOn: ['requirements'] },
-        ...(config.parallelPlanning ? [{ id: 'testplan', dependsOn: ['requirements'] }] : []),
-        { id: 'code', dependsOn: ['design', ...(config.parallelPlanning ? ['testplan'] : [])] },
-        ...(config.reviewEnabled ? [{ id: 'review', dependsOn: ['code'] }] : []),
-      ];
-  if (!graph.some((n) => n.id === target)) throw Error('请选择要重新执行的节点');
-  const affected = new Set([target]);
-  for (const id of affected) for (const n of graph) if (n.dependsOn.includes(id)) affected.add(n.id);
+  const { graph, affected } = affectedPlan(config, target);
   const copy = structuredClone(source);
   Object.assign(copy, {
     id: crypto.randomUUID(),
@@ -28,6 +18,7 @@ export function forkFromNode(source, target) {
     timings: {},
     feedback: {},
   });
+  delete copy.requestMeter;
   delete copy.batch;
   delete copy.completedAt;
   delete copy.phase;

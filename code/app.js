@@ -37,7 +37,7 @@ try {
 }
 const { renderGraphCanvas } = canvasTools;
 const { drawNodeEditor } = await import('./node-editor.mjs');
-const { codeExport, zipFiles, needsCodeArchive, versions, report, currentOutputs, changes, executionTimeline } =
+const { codeExport, zipFiles, needsCodeArchive, versions, report, currentOutputs, changes, executionTimeline, metricLines, executionPreview, previewText, chooseVersionPair } =
   await import('./artifacts.mjs');
 const { createDeliveryPanel } = await import('./delivery-ui.mjs');
 const $ = (id) => document.getElementById(id);
@@ -278,6 +278,8 @@ function invalidDraft(e) {
     $(id).classList.toggle('visually-hidden', true);
   $('text').textContent = '等待有效的工作流配置。';
   $('metrics').textContent = '';
+  $('request-metrics').textContent = '';
+  $('rerun-preview').textContent = '';
   for (const id of ['export', 'report', 'download', 'copy', 'rerun']) $(id).disabled = true;
   deliveryPanel.render({ state, config:state.config, tab, running, invalid:true });
 }
@@ -382,7 +384,7 @@ function syncMode() {
   }
   if (isCustom()) {
     $('calls-hint').textContent =
-      '自定义流程包含 ' + customDraft.nodes.length + ' 个节点，返工、重试和续写会增加模型调用。';
+      '自定义流程首轮预计 ' + customDraft.nodes.length + ' 次逻辑节点执行；返工可能增加节点执行，重试和续写可能增加 HTTP 尝试。';
     return;
   }
   let c;
@@ -398,7 +400,7 @@ function syncMode() {
     '真实模式预计 ' +
     first +
     (maximum > first ? ' 至 ' + maximum : '') +
-    ' 次模型调用，重试和续写可能增加用量。';
+    ' 次逻辑节点执行（无额外重试/续写），HTTP 尝试可能更多。';
 }
 
 function populateProviders() {
@@ -681,6 +683,7 @@ function showTimeline() {
     timeline.append(container);
   }
 }
+let versionContext = '';
 function showVersions(ids) {
   const choices = ids.filter((id) => versions(state, id).length > 1);
   const picker = $('version-node'),
@@ -691,11 +694,26 @@ function showVersions(ids) {
   box.replaceChildren();
   if (!choices.length) {
     $('version-note').textContent = '同一节点生成两版产物后，可在这里查看逐行变化。';
+    for (const id of ['version-before', 'version-after']) {
+      $(id).replaceChildren();
+      $(id).disabled = true;
+    }
+    versionContext = '';
     return;
   }
   const id = choices.includes(selected) ? selected : choices.includes('code') ? 'code' : choices[0];
   picker.value = id;
-  const [a, b] = versions(state, id).slice(-2);
+  const list = versions(state, id), key = (state.id || '') + ':' + id;
+  const before = $('version-before'), after = $('version-after');
+  const pair = chooseVersionPair(list, key === versionContext ? before.value : '', key === versionContext ? after.value : '');
+  versionContext = key;
+  for (const picker of [before, after]) {
+    picker.replaceChildren(...list.map((v, i) => new Option('第 ' + v.round + ' 轮 · 记录 ' + (i + 1), String(i))));
+    picker.disabled = false;
+  }
+  before.value = String(pair.before);
+  after.value = String(pair.after);
+  const a = list[pair.before], b = list[pair.after];
   $('version-note').textContent = '第 ' + a.round + ' 轮 → 第 ' + b.round + ' 轮　绿色为新增，红色为删除';
   for (const line of changes(a.text, b.text).split('\n'))
     box.append(
@@ -736,6 +754,8 @@ function show() {
             e.issues?.join('、'),
             e.error || e.phase || '',
             e.usage?.total_tokens ? e.usage.total_tokens + ' Tokens' : '',
+            e.type?.startsWith('http-') ? '段 ' + e.segment + ' / 尝试 ' + e.attempt : '',
+            e.type === 'http-response' ? 'HTTP ' + e.status : '',
           ]
             .filter(Boolean)
             .join(' · ')
@@ -744,8 +764,6 @@ function show() {
       $('trace-body').append(tr);
     }
   }
-  const usage = Object.keys(state.usage || {}).length ? state.usage : usageEvents;
-  const total = Object.values(usage).reduce((sum, x) => sum + (x.total_tokens || 0), 0);
   const seconds =
     Object.values(state.timings || {}).reduce((sum, x) => sum + (typeof x === 'number' ? x : 0), 0) /
     1000;
@@ -765,11 +783,17 @@ function show() {
     seconds.toFixed(1) +
     ' 秒' +
     (elapsed ? ' · 首次启动至完成 ' + elapsed.toFixed(1) + ' 秒' : '') +
-    ' · ' +
-    total +
-    ' Tokens' +
     (state.config?.reviewEnabled ? ' · ' + (presetReviewLabel(state) || '编码轮数 ' + round) : '') +
     (state.demo ? ' · 离线示例' : '');
+  $('request-metrics').textContent = metricLines(state).join('\n');
+  let preview = null;
+  if (!running && state.config) {
+    if (state.status === 'completed' && ids.includes(tab) && state.outputs?.[tab])
+      preview = executionPreview(state, tab);
+    else if (['failed', 'cancelled', 'interrupted'].includes(state.status) && state.retryable !== false)
+      preview = executionPreview(state);
+  }
+  $('rerun-preview').textContent = preview ? (state.status === 'completed' ? '局部重跑预览\n' : '恢复预览\n') + previewText(preview, names) : '';
   $('export').disabled = $('report').disabled = running || !activeRun();
   $('copy').disabled = !selectedOutput();
   const { files, omitted } = running ? { files: [], omitted: [] } : codeExport(state, tab);
@@ -1034,7 +1058,7 @@ async function run(resume = false, rerunNode) {
   if (
     rerunNode &&
     !$('demo').checked &&
-    !confirm('将调用模型重新执行当前节点和依赖它的节点，可能产生费用。继续执行吗？')
+    !confirm(previewText(executionPreview(state, rerunNode), names) + '\n继续执行吗？')
   )
     return;
   const resumeId = state.id;
@@ -1142,7 +1166,8 @@ $('workflow-kind').onchange = () => {
   changed('已切换编排方式');
 };
 $('node-picker').onchange = () => selectNode($('node-picker').value);
-$('version-node').onchange = () => showVersions(nodeIds(activeConfig()));
+for (const id of ['version-node', 'version-before', 'version-after'])
+  $(id).onchange = () => showVersions(nodeIds(activeConfig()));
 $('edit-copy').onclick = () => {
   editDraft(true);
   show();

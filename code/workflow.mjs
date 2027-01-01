@@ -1,3 +1,4 @@
+import { reportedTokens } from './run-metrics.mjs';
 import { modelRequest, readCompletion } from './model-api.mjs';
 import { providerName } from './provider-catalog.mjs';
 import { validateWorkflowConfig } from './workflow-config.mjs';
@@ -273,11 +274,16 @@ export async function workflow({
   }
 }
 async function requestModel(agent, messages, config) {
-  const { provider, emit, signal } = config;
+  const { provider, emit, signal, segment } = config;
   const { url, headers, payload } = modelRequest(messages, config);
   for (let attempt = 0; attempt < 3; attempt++) {
+    signal?.throwIfAborted();
+    const measured = { agent: agent.id, segment, attempt: attempt + 1 };
     try {
-      const response = await fetch(url, {
+      // Start the fetch first; then serialize the evidence while its response
+      // is in flight. Capture rejection immediately so disk I/O cannot leave
+      // an unhandled rejected promise.
+      const pending = fetch(url, {
         method: 'POST',
         headers,
         redirect: 'error',
@@ -285,7 +291,12 @@ async function requestModel(agent, messages, config) {
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(120000)])
           : AbortSignal.timeout(120000),
-      });
+      }).then((response) => ({ response }), (error) => ({ error }));
+      await emit({ type: 'http-attempt', ...measured });
+      const result = await pending;
+      if (result.error) throw result.error;
+      const { response } = result;
+      await emit({ type: 'http-response', ...measured, status: response.status, ok: response.ok });
       if (!response.ok) {
         const error = new Error(
           `${providerName(provider)}接口 HTTP ${response.status}。请检查对应服务商的Key、额度及模型权限。`
@@ -301,9 +312,15 @@ async function requestModel(agent, messages, config) {
           throw Error(providerName(provider) + ' 没有返回有效 JSON，请检查基础地址。');
         throw error;
       }
-      const { choice, usage } = readCompletion(data, config);
-      if (usage) emit({ type: 'usage', agent: agent.id, usage });
-      return choice;
+      // Meter even an error/refusal carrying usage; do not make missing fields zero.
+      // The legacy usage event retains its original normalized values and meaning.
+      try {
+        const { choice, usage } = readCompletion(data, config);
+        if (usage) emit({ type: 'usage', agent: agent.id, usage });
+        return choice;
+      } finally {
+        await emit({ type: 'http-token-usage', ...measured, ...reportedTokens(data?.usage) });
+      }
     } catch (error) {
       if (
         signal?.aborted ||
@@ -358,6 +375,7 @@ export async function callModel(
       emit,
       signal,
       maxTokens,
+      segment: chunk + 1,
     });
     const content = choice?.message?.content;
     if (typeof content !== 'string' || !content.trim())

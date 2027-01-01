@@ -25,6 +25,7 @@ for (const file of [
   'artifacts.mjs',
   'delivery.mjs',
   'delivery-ui.mjs',
+  'run-metrics.mjs',
   'node-editor.mjs',
   'provider-catalog.mjs',
   'custom-config.mjs',
@@ -184,6 +185,14 @@ export async function createWorkflowServer({
           'Cache-Control': 'no-store',
         });
         const usage = structuredClone(initial?.usage || {});
+        const requestMeter = {
+          version: 1,
+          unknownEarlier: !data.demo && (
+            modelCall !== callModel ||
+            (!data.rerunNode && !!initial &&
+              (initial.requestMeter?.version !== 1 || initial.requestMeter.unknownEarlier || initial.status === 'interrupted'))
+          ),
+        };
         const decorate = (state) =>
           Object.assign(state, {
             demo: !!data.demo,
@@ -191,6 +200,7 @@ export async function createWorkflowServer({
             provider,
             executionModels,
             usage: structuredClone(usage),
+            requestMeter: { ...requestMeter },
           });
         let terminal;
         const emit = (e) => {

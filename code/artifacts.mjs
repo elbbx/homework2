@@ -1,4 +1,6 @@
 import { presetReviewLabel } from './view-state.mjs';
+import { metricLines } from './run-metrics.mjs';
+export { metricLines, executionPreview, previewText, chooseVersionPair } from './run-metrics.mjs';
 
 export function currentOutputs(s) {
   const outputs = { ...s.outputs };
@@ -267,12 +269,13 @@ export function report(s, ids, names, metrics) {
     '',
     '## 运行统计',
     metrics,
+    ...metricLines(s).map((line) => '- ' + line),
     '',
     '## 交接与事件',
     '消息 ' + (s.messages?.length || 0) + ' 条，事件 ' + (s.events?.length || 0) + ' 条。'
   );
   for (const e of s.events || [])
-    if (['loop', 'branch', 'retry', 'continuation', 'node-failed'].includes(e.type))
+    if (['loop', 'branch', 'retry', 'continuation', 'node-failed', 'http-attempt', 'http-response', 'http-token-usage'].includes(e.type))
       lines.push(
         '- ' +
           [
@@ -283,6 +286,8 @@ export function report(s, ids, names, metrics) {
             e.approved === true ? '通过' : e.approved === false ? '拒绝' : '',
             e.issues?.join('、'),
             e.error,
+            e.type.startsWith('http-') ? '段 ' + e.segment + ' / 尝试 ' + e.attempt : '',
+            e.type === 'http-response' ? 'HTTP ' + e.status : '',
           ]
             .filter(Boolean)
             .join(' · ')

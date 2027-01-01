@@ -53,7 +53,8 @@
             <option value="">选择最近运行记录…</option>
           </select>
           <p class="small" id="run-lifecycle" role="status">本机同时运行一个流程。关闭或刷新运行页会中止，可从历史检查点恢复。</p>
-          <p class="small" id="calls-hint">模型调用次数随编排和修复轮数变化。</p>
+          <p class="small">历史仅保留最近 30 条；重要记录请提前导出结果 JSON 或实验报告留存。</p>
+          <p class="small" id="calls-hint">逻辑节点执行次数随编排和修复轮数变化。</p>
         </aside>
         <section class="workspace">
           <div class="toolbar">
@@ -176,11 +177,15 @@
               </button>
             </div>
             <p class="small" id="metrics">等待执行</p>
+            <p class="small" id="request-metrics" style="white-space: pre-line"></p>
+            <p class="small" id="rerun-preview" style="white-space: pre-line"></p>
             <div id="output">
               <div id="timeline" class="visually-hidden"></div>
               <div id="versions" class="visually-hidden">
                 <label for="version-node">选择要对比的产物</label
                 ><select id="version-node"></select>
+                <label for="version-before">起始版本</label><select id="version-before"></select>
+                <label for="version-after">目标版本</label><select id="version-after"></select>
                 <p id="version-note" class="small"></p>
                 <pre id="diff"></pre>
               </div>

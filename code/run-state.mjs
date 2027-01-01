@@ -29,7 +29,13 @@ export function trackRun(state, emit, checkpoint) {
       if (state.status !== 'running') flushEarlyEvents();
     }
   };
-  const modelEvent = (detail) => event(detail, false);
+  const modelEvent = (detail) => {
+    event(detail, false);
+    // Preserve dispatch/response evidence even if a node never reaches its
+    // normal checkpoint (e.g. interrupted in the middle of a model request).
+    if (['http-attempt', 'http-response', 'http-token-usage'].includes(detail.type))
+      return persist();
+  };
   const persist = () => {
     const snapshot = structuredClone(state);
     queue = queue

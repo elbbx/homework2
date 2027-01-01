@@ -146,7 +146,7 @@ for (const provider of ['qwen', 'deepseek'])
     assert.equal(request.headers.Authorization, 'Bearer test-key');
     assert.equal(Object.hasOwn(payload, 'max_tokens'), false);
     assert.equal(Object.hasOwn(payload, 'enable_thinking'), provider === 'qwen');
-    assert.equal(events[0].usage.total_tokens, 12);
+    assert.equal(events.find((event) => event.type === 'usage').usage.total_tokens, 12);
   });
 test('鉴权失败不会重复请求，也不会泄漏密钥', async (t) => {
   let count = 0;
